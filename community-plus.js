@@ -1,27 +1,30 @@
 /* ============================================================================
-   community-plus.js — Mở rộng tab "Đề cộng đồng"
+   community-plus.js — Mở rộng tab "Đề cộng đồng" (v2: thư mục dùng chung)
    ----------------------------------------------------------------------------
    CÀI ĐẶT: thêm 1 dòng cuối <body> (sau type.js):
        <script src="community-plus.js"></script>
    Không sửa index.html. Module chỉ "bọc" (wrap) các hàm có sẵn:
-     - CommunityExamUI.render  → vẽ lại lưới đề kèm thanh tìm kiếm, bộ lọc, thư mục, yêu thích
+     - CommunityExamUI.render  → vẽ lại lưới đề kèm tìm kiếm, bộ lọc, thư mục, yêu thích
      - QuizManager.finishQuiz  → ghi lượt làm bài JSON của đề cộng đồng
      - PdfExamManager.submit   → ghi lượt làm bài PDF của đề cộng đồng
 
    TÍNH NĂNG
-   1) Thanh tìm kiếm theo tên đề (không phân biệt dấu).
-   2) Đánh dấu ⭐ Yêu thích cho từng đề (lưu theo tài khoản).
-   3) Thư mục: tạo / đổi tên / xoá; chuyển đề vào thư mục bằng ô chọn trên thẻ.
-   4) Admin: nút "Ai đã làm" trên từng đề và nút "Thống kê làm bài" trên thanh công cụ.
-      Xem theo đề (ai làm, số lần, điểm cao nhất/gần nhất, thời gian TB, lần gần nhất)
-      hoặc theo học viên (đề nào đã làm). Bấm "Lịch sử" để xem từng lượt:
-      thời điểm nộp, điểm, đúng/tổng, thời gian làm.
+   1) Tìm kiếm theo tên đề (không phân biệt dấu).
+   2) ⭐ Yêu thích cho từng đề (riêng từng tài khoản).
+   3) THƯ MỤC DÙNG CHUNG:
+      - Chỉ ADMIN tạo / đổi tên / xoá thư mục.
+      - Phân loại đề vào thư mục là dùng chung: admin đổi thì mọi user thấy ngay.
+      - USER chỉ được chọn thư mục đã có sẵn hoặc bỏ phân loại. Không tạo/đổi/xoá thư mục.
+   4) Admin: "Ai đã làm" theo từng đề, "Thống kê làm bài" (theo đề hoặc theo học viên),
+      xem lịch sử từng lượt: thời điểm nộp, điểm, đúng/tổng, thời gian làm.
 
    DỮ LIỆU
-   - communityExamAttempts/{id}        : mỗi lượt làm bài 1 document
-   - users/{uid}/communityPrefs/main   : yêu thích + thư mục (favorites, folders, map)
+   - communityFolders/{folderId}          : thư mục { name, createdBy, createdAt }   (admin ghi)
+   - communityFolderMap/{examId}          : phân loại { folderId, updatedBy, updatedAt } (admin + user ghi)
+   - communityExamAttempts/{id}           : mỗi lượt làm bài 1 document
+   - users/{uid}/communityPrefs/main      : yêu thích { favorites, updatedAt }
 
-   ‼️ FIRESTORE RULES đã được bổ sung trong file rules (không thay đổi rule cũ).
+   ‼️ FIRESTORE RULES: xem khối "THƯ MỤC ĐỀ CỘNG ĐỒNG DÙNG CHUNG" đã bổ sung.
    ========================================================================== */
 (function () {
   'use strict';
@@ -74,7 +77,7 @@
   .cxp-search{flex:1 1 260px;display:flex;align-items:center;gap:8px;background:var(--card-bg);border:1.5px solid var(--card-border);border-radius:12px;padding:9px 14px}
   .cxp-search input{border:0;background:transparent;outline:0;width:100%;font-size:13.5px;color:var(--text-main)}
   .cxp-search i{color:var(--text-muted)}
-  .cxp-right{display:flex;gap:8px;flex-wrap:wrap}
+  .cxp-right{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
   .cxp-tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
   .cxp-chip{display:inline-flex;align-items:center;gap:6px;padding:7px 13px;border-radius:20px;border:1.5px solid var(--card-border);background:var(--card-bg);font-size:12.5px;font-weight:700;color:var(--text-muted);cursor:pointer;user-select:none}
   .cxp-chip small{font-size:11px;opacity:.85}
@@ -86,6 +89,7 @@
   .cxp-star:hover{background:rgba(251,191,36,.15)}
   .cxp-folder{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-muted);margin-top:4px}
   .cxp-folder select{flex:1;min-width:0;padding:6px 8px;border-radius:9px;border:1.5px solid var(--card-border);background:var(--card-bg);color:var(--text-main);font:inherit;font-size:12.5px}
+  .cxp-note{font-size:12px;color:var(--text-muted);display:flex;align-items:center;gap:6px}
   .cxp-box{max-width:460px;text-align:left!important}
   .cxp-box.cxp-wide{max-width:1000px;width:100%;max-height:90vh;overflow:auto}
   .cxp-tbl{width:100%;border-collapse:collapse;font-size:13px}
@@ -107,8 +111,11 @@
     document.head.appendChild(s);
   }
 
-  /* ============================================================ PREFS (yêu thích + thư mục) ==== */
-  const PREF = { fav: new Set(), folders: [], map: {} };
+  /* ============================================================ STATE ==== */
+  const S = { q: '', filter: 'all' };
+
+  /* ============================================================ YÊU THÍCH (riêng từng tài khoản) ==== */
+  const PREF = { fav: new Set() };
   let prefUnsub = null;
   const prefRef = () => DB().collection('users').doc(me().uid).collection('communityPrefs').doc('main');
 
@@ -116,69 +123,150 @@
     if (prefUnsub || !me() || !DB()) return;
     prefUnsub = prefRef().onSnapshot(s => {
       const d = s.exists ? s.data() : {};
-      PREF.fav = new Set(d.favorites || []);
-      PREF.folders = Array.isArray(d.folders) ? d.folders : [];
-      PREF.map = (d.map && typeof d.map === 'object') ? d.map : {};
+      PREF.fav = new Set(Array.isArray(d.favorites) ? d.favorites : []);
       renderAll();
     }, err => {
       console.warn('[CommunityPlus] prefs', err);
       prefUnsub = function () { };
     });
   }
-  // Ghi toàn bộ trạng thái (tránh vấn đề xoá khoá trong map khi merge)
-  function savePrefs() {
-    prefRef().set({
-      favorites: [...PREF.fav], folders: PREF.folders, map: PREF.map, updatedAt: new Date().toISOString()
-    }).catch(e => toast('error', 'Không lưu được', e.message));
+  function saveFav() {
+    prefRef().set({ favorites: [...PREF.fav], updatedAt: new Date().toISOString() }, { merge: true })
+      .catch(e => toast('error', 'Không lưu được yêu thích', e.message));
   }
   function toggleFav(id) {
     if (PREF.fav.has(id)) PREF.fav.delete(id); else PREF.fav.add(id);
-    renderAll(); savePrefs();
+    renderAll(); saveFav();
   }
-  function setFolder(examId, fid) {
-    const map = Object.assign({}, PREF.map);
-    if (fid) map[examId] = fid; else delete map[examId];
-    PREF.map = map; renderAll(); savePrefs();
+
+  /* ============================================================ THƯ MỤC DÙNG CHUNG ==== */
+  // FOLD.list : [{id, name}] — tất cả user đọc được
+  // FOLD.map  : examId -> folderId — phân loại dùng chung
+  const FOLD = { list: [], map: new Map(), unsubF: null, unsubM: null };
+  const folderById = id => FOLD.list.find(f => f.id === id) || null;
+  function folderOf(examId) {
+    const fid = FOLD.map.get(examId);
+    return fid && folderById(fid) ? fid : '';
   }
+
+  function startFolders() {
+    if ((FOLD.unsubF && FOLD.unsubM) || !DB() || !me()) return;
+    if (!FOLD.unsubF) {
+      FOLD.unsubF = DB().collection('communityFolders').onSnapshot(s => {
+        FOLD.list = s.docs
+          .map(d => ({ id: d.id, name: String((d.data() || {}).name || '') }))
+          .sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+        if (S.filter.indexOf('f:') === 0 && !folderById(S.filter.slice(2))) S.filter = 'all';
+        renderAll();
+      }, err => {
+        console.warn('[CommunityPlus] folders', err);
+        FOLD.unsubF = function () { };
+      });
+    }
+    if (!FOLD.unsubM) {
+      FOLD.unsubM = DB().collection('communityFolderMap').onSnapshot(s => {
+        const m = new Map();
+        s.docs.forEach(d => { const v = (d.data() || {}).folderId; if (v) m.set(d.id, v); });
+        FOLD.map = m;
+        renderAll();
+      }, err => {
+        console.warn('[CommunityPlus] folderMap', err);
+        FOLD.unsubM = function () { };
+      });
+    }
+  }
+
+  // User & admin đều dùng: gán đề vào thư mục có sẵn, hoặc bỏ phân loại (fid = '')
+  async function setFolder(examId, fid) {
+    const u = me(); if (!u || !DB()) return;
+    const ref = DB().collection('communityFolderMap').doc(examId);
+    try {
+      if (!fid) { await ref.delete(); }
+      else {
+        if (!folderById(fid)) { toast('error', 'Thư mục không còn tồn tại', 'Vui lòng tải lại trang'); return; }
+        await ref.set({ folderId: fid, updatedBy: (u.email || '').toLowerCase(), updatedAt: new Date().toISOString() });
+      }
+      toast('success', 'Đã cập nhật phân loại', fid ? folderById(fid).name : 'Chưa phân loại');
+    } catch (e) {
+      toast('error', 'Không đổi được thư mục', e.message);
+      renderAll();
+    }
+  }
+
+  function requireAdmin() { if (!isAdmin()) throw new Error('Chỉ quản trị viên mới được thao tác thư mục'); }
+
+  async function createFolder(name) {
+    requireAdmin();
+    await DB().collection('communityFolders').add({
+      name: name, createdBy: (me().email || '').toLowerCase(), createdAt: new Date().toISOString()
+    });
+  }
+  async function renameFolder(id, name) {
+    requireAdmin();
+    await DB().collection('communityFolders').doc(id).update({ name: name });
+  }
+  // Xoá thư mục: gỡ phân loại của mọi đề trong thư mục, rồi xoá chính thư mục (chia batch ≤ 400)
+  async function removeFolder(id) {
+    requireAdmin();
+    const snap = await DB().collection('communityFolderMap').where('folderId', '==', id).get();
+    const refs = snap.docs.map(d => d.ref);
+    refs.push(DB().collection('communityFolders').doc(id));
+    for (let i = 0; i < refs.length; i += 400) {
+      const b = DB().batch();
+      refs.slice(i, i + 400).forEach(r => b.delete(r));
+      await b.commit();
+    }
+  }
+
   function folderDialog(f) {
+    requireAdmin();
     const m = modal(
-      '<h3 style="font-size:16px;font-weight:800;margin-bottom:12px"><i class="fa-solid fa-folder-plus" style="color:var(--accent)"></i> ' + (f ? 'Đổi tên thư mục' : 'Tạo thư mục mới') + '</h3>' +
+      '<h3 style="font-size:16px;font-weight:800;margin-bottom:6px"><i class="fa-solid fa-folder-plus" style="color:var(--accent)"></i> ' + (f ? 'Đổi tên thư mục' : 'Tạo thư mục mới') + '</h3>' +
+      '<p class="cxp-note" style="margin-bottom:12px">Thư mục này sẽ hiển thị cho tất cả người dùng.</p>' +
       '<input type="text" id="cxpFn" class="text-input" maxlength="40" placeholder="VD: Đề Kinh tế vi mô" value="' + esc(f ? f.name : '') + '">' +
       '<div class="modal-actions" style="margin-top:16px"><button class="btn btn-outline" id="cxpFc">Hủy</button><button class="btn btn-primary" id="cxpFo"><i class="fa-solid fa-check"></i> Lưu</button></div>'
     );
     const inp = $('#cxpFn', m.el); inp.focus();
-    const save = () => {
+    const save = async () => {
       const name = inp.value.trim();
       if (!name) return toast('warn', 'Thiếu tên thư mục', '');
-      if (f) PREF.folders = PREF.folders.map(x => x.id === f.id ? { id: x.id, name: name } : x);
-      else PREF.folders = PREF.folders.concat([{ id: 'f' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name: name }]);
-      m.close(); renderAll(); savePrefs();
+      if (FOLD.list.some(x => x.name.toLowerCase() === name.toLowerCase() && (!f || x.id !== f.id))) {
+        return toast('warn', 'Tên đã tồn tại', 'Hãy chọn tên khác');
+      }
+      try {
+        if (f) await renameFolder(f.id, name); else await createFolder(name);
+        m.close();
+        toast('success', f ? 'Đã đổi tên thư mục' : 'Đã tạo thư mục', name);
+      } catch (e) { toast('error', 'Không lưu được', e.message); }
     };
     $('#cxpFo', m.el).onclick = save;
     $('#cxpFc', m.el).onclick = m.close;
     inp.onkeydown = ev => { if (ev.key === 'Enter') save(); };
   }
-  function deleteFolder(id) {
-    const f = PREF.folders.find(x => x.id === id); if (!f) return;
-    confirmBox('Xoá thư mục?', '"' + f.name + '" sẽ bị xoá. Các đề bên trong chuyển về "Chưa phân loại" (đề vẫn còn).', () => {
-      PREF.folders = PREF.folders.filter(x => x.id !== id);
-      const map = {}; Object.keys(PREF.map).forEach(k => { if (PREF.map[k] !== id) map[k] = PREF.map[k]; });
-      PREF.map = map;
-      if (S.filter === 'f:' + id) S.filter = 'all';
-      renderAll(); savePrefs();
-    });
+
+  function deleteFolderDialog(id) {
+    requireAdmin();
+    const f = folderById(id); if (!f) return;
+    const n = [...FOLD.map.values()].filter(v => v === id).length;
+    confirmBox('Xoá thư mục?',
+      '"' + f.name + '" sẽ bị xoá cho tất cả người dùng. ' + n + ' đề bên trong sẽ chuyển về "Chưa phân loại" (đề vẫn còn).',
+      async () => {
+        try {
+          await removeFolder(id);
+          if (S.filter === 'f:' + id) S.filter = 'all';
+          toast('success', 'Đã xoá thư mục', f.name);
+        } catch (e) { toast('error', 'Không xoá được', e.message); }
+      });
   }
 
   /* ============================================================ LỌC / TÌM KIẾM ==== */
-  const S = { q: '', filter: 'all' };
-  const inFolder = id => { const f = PREF.map[id]; return !!f && PREF.folders.some(x => x.id === f); };
   function filteredExams() {
     const q = norm(S.q).trim();
     return communityList().filter(e => {
       if (q && norm(e.name).indexOf(q) < 0) return false;
       if (S.filter === 'fav') return PREF.fav.has(e.id);
-      if (S.filter === 'none') return !inFolder(e.id);
-      if (S.filter.indexOf('f:') === 0) return PREF.map[e.id] === S.filter.slice(2);
+      if (S.filter === 'none') return !folderOf(e.id);
+      if (S.filter.indexOf('f:') === 0) return folderOf(e.id) === S.filter.slice(2);
       return true;
     });
   }
@@ -199,23 +287,31 @@
   function renderBar() {
     const tabs = document.getElementById('cxpTabs'), right = document.getElementById('cxpRight');
     if (!tabs || !right) return;
-    if (S.filter.indexOf('f:') === 0 && !PREF.folders.some(f => f.id === S.filter.slice(2))) S.filter = 'all';
+    const admin = isAdmin();
     const list = communityList();
     const cFav = list.filter(e => PREF.fav.has(e.id)).length;
-    const cNone = list.filter(e => !inFolder(e.id)).length;
+    const cNone = list.filter(e => !folderOf(e.id)).length;
     const chip = (v, label, n, extra) =>
       '<span class="cxp-chip ' + (S.filter === v ? 'on' : '') + '" data-cxp="filter" data-v="' + v + '">' + label + ' <small>' + n + '</small>' + (extra || '') + '</span>';
     tabs.innerHTML =
       chip('all', '<i class="fa-solid fa-layer-group"></i> Tất cả', list.length) +
       chip('fav', '<i class="fa-solid fa-star"></i> Yêu thích', cFav) +
-      PREF.folders.map(f => chip('f:' + f.id, '<i class="fa-solid fa-folder"></i> ' + esc(f.name),
-        list.filter(e => PREF.map[e.id] === f.id).length,
-        ' <button class="cxp-fb" data-cxp="frename" data-v="' + f.id + '" title="Đổi tên"><i class="fa-solid fa-pen"></i></button>' +
-        '<button class="cxp-fb" data-cxp="fdel" data-v="' + f.id + '" title="Xoá thư mục"><i class="fa-solid fa-trash"></i></button>')).join('') +
+      FOLD.list.map(f => chip('f:' + f.id, '<i class="fa-solid fa-folder"></i> ' + esc(f.name),
+        list.filter(e => folderOf(e.id) === f.id).length,
+        admin ? ' <button class="cxp-fb" data-cxp="frename" data-v="' + f.id + '" title="Đổi tên"><i class="fa-solid fa-pen"></i></button>' +
+                '<button class="cxp-fb" data-cxp="fdel" data-v="' + f.id + '" title="Xoá thư mục"><i class="fa-solid fa-trash"></i></button>' : '')).join('') +
       chip('none', '<i class="fa-solid fa-inbox"></i> Chưa phân loại', cNone);
-    right.innerHTML =
-      '<button class="btn btn-outline btn-sm" data-cxp="newfolder"><i class="fa-solid fa-folder-plus"></i> Thư mục mới</button>' +
-      (isAdmin() ? '<button class="btn btn-primary btn-sm" data-cxp="statsall"><i class="fa-solid fa-chart-column"></i> Thống kê làm bài</button>' : '');
+
+    if (admin) {
+      right.innerHTML =
+        '<button class="btn btn-outline btn-sm" data-cxp="newfolder"><i class="fa-solid fa-folder-plus"></i> Thư mục mới</button>' +
+        '<button class="btn btn-primary btn-sm" data-cxp="statsall"><i class="fa-solid fa-chart-column"></i> Thống kê làm bài</button>';
+    } else {
+      right.innerHTML = '<span class="cxp-note"><i class="fa-solid fa-circle-info"></i> ' +
+        (FOLD.list.length
+          ? 'Bạn có thể phân loại đề vào các thư mục có sẵn. Chỉ quản trị viên mới tạo hoặc đổi tên thư mục.'
+          : 'Quản trị viên chưa tạo thư mục nào.') + '</span>';
+    }
   }
 
   function emptyHtml(msg) {
@@ -226,9 +322,9 @@
     const isJson = e.type === 'json';
     const canManage = (e.createdByUid && uid && e.createdByUid === uid) || isAdmin();
     const fav = PREF.fav.has(e.id);
-    const fid = PREF.map[e.id] || '';
+    const fid = folderOf(e.id);
     const folderOpts = '<option value="">Chưa phân loại</option>' +
-      PREF.folders.map(f => '<option value="' + esc(f.id) + '"' + (f.id === fid ? ' selected' : '') + '>' + esc(f.name) + '</option>').join('');
+      FOLD.list.map(f => '<option value="' + esc(f.id) + '"' + (f.id === fid ? ' selected' : '') + '>' + esc(f.name) + '</option>').join('');
     return '<div class="card custom-exam-card">' +
       '<div class="part-top"><span class="part-name">' + esc(e.name || '(không tên)') + '</span>' +
       '<span style="display:flex;gap:6px;align-items:center"><span class="exam-type-badge ' + e.type + '">' + (isJson ? 'JSON' : 'PDF') + '</span>' +
@@ -236,7 +332,7 @@
       '<div class="part-meta"><span>' + (e.totalQuestions || 0) + ' câu</span><span>' + (e.createdAt ? new Date(e.createdAt).toLocaleDateString('vi-VN') : '') + '</span></div>' +
       (!isJson ? '<div class="part-meta"><span><i class="fa-solid fa-stopwatch"></i> Giờ làm bài: ' + clock((e.totalQuestions || 0) * 90) + '</span></div>' : '') +
       '<div class="part-meta"><span class="exam-owner-shared" style="display:flex;align-items:center;gap:6px;"><i class="fa-solid fa-circle-user"></i> Người tải lên: <b>' + esc(e.createdByEmail || '(không rõ)') + '</b></span></div>' +
-      '<div class="cxp-folder"><i class="fa-solid fa-folder"></i><select data-cxp="move" data-id="' + e.id + '">' + folderOpts + '</select></div>' +
+      '<div class="cxp-folder"><i class="fa-solid fa-folder"></i><select data-cxp="move" data-id="' + e.id + '"' + (FOLD.list.length ? '' : ' disabled') + '>' + folderOpts + '</select></div>' +
       '<div class="ce-card-actions">' +
       '<button class="btn btn-primary btn-sm" data-cxp="play" data-id="' + e.id + '" data-type="' + e.type + '"><i class="fa-solid fa-play"></i> Làm bài</button>' +
       (!isJson ? '<button class="btn btn-outline btn-sm" data-cxp="view" data-id="' + e.id + '"><i class="fa-solid fa-eye"></i> Xem PDF</button>' : '') +
@@ -380,6 +476,7 @@
 
   let ST = null;
   async function openStats(examId) {
+    if (!isAdmin()) return toast('error', 'Không có quyền', 'Chỉ quản trị viên xem được thống kê');
     const m = modal('<div id="cxpStBox"><div class="cxp-empty"><i class="fa-solid fa-spinner fa-spin"></i> Đang tải lịch sử làm bài...</div></div>', 'cxp-wide');
     let list = [];
     try { list = await loadAttempts(true); }
@@ -484,9 +581,9 @@
       case 'del': { const c = CEU(); if (c && c.confirmDelete) c.confirmDelete(id); break; }
       case 'stats': openStats(id); break;
       case 'statsall': openStats(''); break;
-      case 'newfolder': folderDialog(null); break;
-      case 'frename': folderDialog(PREF.folders.find(f => f.id === v)); break;
-      case 'fdel': deleteFolder(v); break;
+      case 'newfolder': if (isAdmin()) folderDialog(null); break;
+      case 'frename': if (isAdmin()) folderDialog(folderById(v)); break;
+      case 'fdel': if (isAdmin()) deleteFolderDialog(v); break;
     }
   }
   function onChange(e) {
@@ -503,7 +600,7 @@
     hookPdf();
     if (!CEU()) return;
     if (!CEU().__cxpRender) hookRender();
-    if (!prefUnsub && me() && DB()) startPrefs();
+    if (me() && DB()) { startPrefs(); startFolders(); }
     if (!firstRenderDone && communityList().length) renderAll();
   }
 
