@@ -67,6 +67,8 @@
 
     // 2. CẤU HÌNH 40 CHỈ SỐ VÀ CÁC DANH HIỆU
     const METRICS_CONFIG = {
+        flashTimeSec: { id: 'flashTimeSec', name: '41. Thời gian học Flashcard', format: 'time', title: '🃏 Vua Flashcard', icon: 'fa-clone' },
+        flashWords: { id: 'flashWords', name: '42. Số từ Flashcard đã học', format: 'number', title: '🔤 Kho từ vựng', icon: 'fa-spell-check' },
         totalScore: { id: 'totalScore', name: '1. Tổng điểm', format: 'score', title: '👑 Vua điểm số', icon: 'fa-star' },
         avgScore: { id: 'avgScore', name: '2. Điểm trung bình', format: 'score', title: '📚 Học bá', icon: 'fa-chart-pie' },
         maxScore: { id: 'maxScore', name: '3. Điểm cao nhất', format: 'score', title: '🎯 Chính xác tuyệt đối', icon: 'fa-arrow-up-right-dots' },
@@ -109,6 +111,7 @@
         allTimeXP: { id: 'allTimeXP', name: '40. Tổng XP toàn thời gian', format: 'number', title: '👑 Đế vương', icon: 'fa-chess-king' }
     };
 
+    const CHIPS_MAP_EXTRA = [{ label: '🃏 Giờ học Flashcard', metric: 'flashTimeSec' }, { label: '🔤 Từ đã học', metric: 'flashWords' }];
     const CHIPS_MAP = [
         { id: 'tong_hop', label: 'Tổng hợp', metric: 'xp' },
         { id: 'diem_so', label: 'Điểm số', metric: 'totalScore' },
@@ -163,7 +166,7 @@
                 section.id = 'view-halloffame';
                 
                 // Build Chips
-                const chipsHTML = CHIPS_MAP.map((chip, idx) => `
+                const chipsHTML = CHIPS_MAP.concat(CHIPS_MAP_EXTRA).map((chip, idx) => `
                     <button class="hof-chip ${idx===0 ? 'active' : ''}" data-metric="${chip.metric}">
                         ${chip.label}
                     </button>
