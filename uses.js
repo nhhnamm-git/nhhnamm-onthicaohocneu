@@ -280,6 +280,61 @@
                     </div>
                 </div>
 
+
+                <hr class="ug-divider">
+
+                <!-- ====== CÁC MODULE JS RIÊNG THEO DANH SÁCH FILE ====== -->
+                <div class="ug-section">
+                    <span class="ug-section-tag">Học tập mở rộng</span>
+                    <h4><i class="fa-solid fa-layer-group"></i> Flashcard, SRS &amp; Công cụ học tập</h4>
+                    <ul>
+                        <li><b>Flashcard (flashcard.js):</b> Học từ vựng theo hai mặt thẻ — mặt trước hiển thị từ/câu hỏi, mặt sau hiển thị nghĩa/đáp án. Có thể duyệt bộ thẻ, lật thẻ và ôn tập theo tiến trình của người học. Admin có thể đưa bộ từ vựng lên dùng chung; User có thể tạo và tải bộ thẻ với phạm vi <b>Public</b> (mọi người xem được) hoặc <b>Private</b> (chỉ người tạo xem được), tùy quyền được bật trên hệ thống.</li>
+                        <li><b>Ôn tập SRS (srs.js):</b> Khu vực hỗ trợ phương pháp lặp lại ngắt quãng (Spaced Repetition System), giúp người học quay lại các nội dung cần ôn theo mức độ ghi nhớ và lịch ôn được hệ thống thiết lập. Nếu một bộ học chưa bật SRS, người học vẫn có thể sử dụng cách ôn tập thông thường.</li>
+                        <li><b>Công cụ học tập (study-tools.js):</b> Tập hợp các tiện ích phục vụ quá trình ôn thi, giúp người học thao tác nhanh với nội dung học và sử dụng các công cụ bổ trợ được website tích hợp.</li>
+                        <li><b>Dạng bài / kiểu nội dung (type.js):</b> Module hỗ trợ các kiểu nội dung hoặc dạng bài học được website sử dụng. Tùy từng chuyên mục, cách hiển thị và thao tác có thể khác nhau.</li>
+                        <li><b>Đánh dấu nội dung (highlight.js):</b> Hỗ trợ làm nổi bật những phần nội dung quan trọng trong khu vực được tích hợp, giúp người học chú ý và xem lại các ý cần ghi nhớ.</li>
+                    </ul>
+                </div>
+
+                <div class="ug-section">
+                    <span class="ug-section-tag">Cộng đồng &amp; tài liệu</span>
+                    <h4><i class="fa-solid fa-users"></i> Đề cộng đồng, tương tác &amp; tài liệu</h4>
+                    <ul>
+                        <li><b>Quản lý đề cộng đồng (community-plus.js):</b> Xem và quản lý các đề do thành viên chia sẻ; tìm đề, mở đề và sắp xếp đề theo thư mục. Admin có thể tạo, đổi tên và xóa thư mục cũng như phân loại đề. User có thể đưa đề chưa được Admin phân loại vào thư mục có sẵn; User không được thay đổi hoặc xóa phân loại do Admin thiết lập.</li>
+                        <li><b>Tài liệu (tailieu.js):</b> Khu vực đọc và tra cứu tài liệu được đăng trên website. Hệ thống có thể ghi nhận hoạt động đọc; Admin có thể xem danh sách người đã đọc và mở từng người để kiểm tra lịch sử các lần đọc khi tính năng theo dõi được bật.</li>
+                        <li><b>Tương tác cộng đồng (social.js):</b> Khu vực kết nối người học và hỗ trợ các hoạt động tương tác được website cung cấp, chẳng hạn trao đổi hoặc phản hồi nội dung. Các thao tác cụ thể phụ thuộc quyền truy cập và tính năng đang được kích hoạt.</li>
+                    </ul>
+                </div>
+
+                <div class="ug-section">
+                    <span class="ug-section-tag">Tiến độ &amp; động lực</span>
+                    <h4><i class="fa-solid fa-calendar-check"></i> Lịch học, thông báo &amp; Linh Quang</h4>
+                    <ul>
+                        <li><b>Lịch học (schedule.js):</b> Theo dõi các lịch học hoặc hoạt động ôn tập đã được thiết lập trên hệ thống, giúp người học chủ động sắp xếp thời gian và kiểm tra các lịch sắp diễn ra.</li>
+                        <li><b>Thông báo (noti.js):</b> Nhận thông báo về những sự kiện cần chú ý như lịch học sắp diễn ra, cập nhật học tập, hoạt động cộng đồng, kết quả chấm bài hoặc thông tin quản trị. Một số thông báo có thể xuất hiện dưới dạng huy hiệu ở biểu tượng chuông và cửa sổ thông báo.</li>
+                        <li><b>Khu rừng học tập (forest.js):</b> Gắn hoạt động học tập với cơ chế tích lũy <b>Linh Quang</b> và phát triển khu rừng/đổi các vật phẩm được hệ thống hỗ trợ. Số liệu và quyền đổi thưởng phụ thuộc dữ liệu được ghi nhận và quy tắc hiện hành; dữ liệu cũ không được mặc định quy đổi nếu hệ thống không hỗ trợ.</li>
+                        <li><b>Bảng xếp hạng (leaderboard.js):</b> Theo dõi thành tích và thứ hạng học tập dựa trên điểm kinh nghiệm (XP) cùng các chỉ số mà hệ thống ghi nhận. Đây là công cụ tham khảo để theo dõi quá trình tham gia và tạo động lực học tập.</li>
+                        <li><b>Đồng bộ dữ liệu (cloud-data.js):</b> Hỗ trợ đồng bộ dữ liệu học tập với hệ thống đám mây để người dùng tiếp tục sử dụng trên các phiên đăng nhập/thiết bị được hỗ trợ. Hãy chờ quá trình đồng bộ hoàn tất trước khi đóng trang hoặc đăng xuất nếu website đang hiển thị trạng thái đồng bộ.</li>
+                    </ul>
+                </div>
+
+                <div class="ug-section">
+                    <span class="ug-section-tag">Tài khoản &amp; trải nghiệm</span>
+                    <h4><i class="fa-solid fa-user-gear"></i> Đăng nhập, hồ sơ &amp; giao diện</h4>
+                    <ul>
+                        <li><b>Đăng nhập (signin.js):</b> Hỗ trợ luồng đăng nhập và trạng thái truy cập tài khoản. Một số tài khoản mới có thể cần Admin phê duyệt trước khi sử dụng đầy đủ chức năng.</li>
+                        <li><b>Thông tin cá nhân (information.js):</b> Cho phép người dùng xem và cập nhật thông tin hồ sơ tại khu vực tài khoản/thông tin cá nhân. Dữ liệu hồ sơ được gắn với tài khoản đang đăng nhập.</li>
+                        <li><b>Hiệu ứng tương tác (click-fx.js):</b> Bổ sung hiệu ứng trực quan khi thao tác trên trang nhằm tăng phản hồi giao diện; đây là tiện ích hiển thị, không làm thay đổi kết quả học tập.</li>
+                        <li><b>Khỉ AI Chatbot (chatbot.js):</b> Mở trợ lý AI để đặt câu hỏi và nhận hỗ trợ về kiến thức hoặc cách sử dụng website. Nếu có chức năng nhập giọng nói/đọc câu trả lời, người dùng có thể sử dụng các nút tương ứng trong khung chat.</li>
+                        <li><b>Quản lý bài luận (essay-grader-edit-delete.js):</b> Hỗ trợ các thao tác quản lý bài luận hoặc kết quả chấm theo quyền được cấp, bổ trợ cho module chấm luận AI. Các thao tác sửa/xóa có thể chỉ dành cho người sở hữu bài hoặc Admin.</li>
+                    </ul>
+                </div>
+
+                <div class="ug-admin-note">
+                    <i class="fa-solid fa-circle-info"></i>
+                    <b>Lưu ý:</b> Danh sách trên mô tả vai trò của các module JavaScript được tích hợp trong website. Một số tính năng có thể chỉ hiển thị khi đăng nhập, được Admin cấp quyền, đã có dữ liệu hoặc đã được bật trong phiên bản đang triển khai. Quyền thực tế luôn tuân theo cấu hình ứng dụng và Firestore Rules; nội dung hướng dẫn không tự cấp thêm quyền cho tài khoản.
+                </div>
+
                 <div class="modal-actions" style="margin-top: 24px;">
                     <button class="btn btn-primary" id="closeUserGuideBtn" style="width: 100%;"><i class="fa-solid fa-check"></i> Đã hiểu</button>
                 </div>
