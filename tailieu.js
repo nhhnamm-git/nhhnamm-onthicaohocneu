@@ -383,7 +383,7 @@
     var banner = $('#tdPermBanner') ? $('#tdPermBanner').outerHTML : '';
     root.innerHTML = banner +
       '<div class="section-head"><div><h2><i class="fa-solid fa-book-bookmark"></i> Tài liệu &amp; đề cương</h2><p>Ngân hàng tài liệu học tập theo môn học, chương và chuyên đề</p></div>' +
-      (admin ? '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-outline btn-sm" data-act="groups"><i class="fa-solid fa-users-gear"></i> Nhóm học viên</button><button class="btn btn-primary btn-sm" data-act="upload"><i class="fa-solid fa-cloud-arrow-up"></i> Upload tài liệu</button></div>' : '') + '</div>' +
+      (admin ? '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-outline btn-sm" data-act="reads"><i class="fa-solid fa-chart-column"></i> Theo dõi đọc</button><button class="btn btn-outline btn-sm" data-act="groups"><i class="fa-solid fa-users-gear"></i> Nhóm học viên</button><button class="btn btn-primary btn-sm" data-act="upload"><i class="fa-solid fa-cloud-arrow-up"></i> Upload tài liệu</button></div>' : '') + '</div>' +
       '<div class="td-tabs">' + [['all', 'fa-folder-open', 'Tất cả'], ['saved', 'fa-bookmark', 'Đã lưu (' + S.bookmarks.size + ')'], ['history', 'fa-clock-rotate-left', 'Lịch sử đọc']].map(function (t) {
         return '<button data-tab="' + t[0] + '" class="' + (S.tab === t[0] ? 'on' : '') + '"><i class="fa-solid ' + t[1] + '"></i> ' + t[2] + '</button>';
       }).join('') + '</div>' +
@@ -443,7 +443,7 @@
       (links ? '<span class="td-badge td-b-lnk"><i class="fa-solid fa-link"></i> ' + links + ' liên kết</span>' : '') +
       (admin ? (d.visibility === 'all' ? '<span class="td-badge td-b-pub"><i class="fa-solid fa-globe"></i> Công khai</span>' : '<span class="td-badge td-b-grp"><i class="fa-solid fa-lock"></i> ' + ((d.groupIds || []).length) + ' nhóm</span>') : '') +
       (h ? '<span><i class="fa-solid fa-eye"></i> Đã đọc ' + (h.count || 1) + ' lần</span>' : '') + '</div>' +
-      (admin ? '<div class="td-acts"><button class="btn btn-outline btn-sm" data-edit="' + d.id + '"><i class="fa-solid fa-pen"></i> Sửa</button><button class="btn btn-ghost btn-sm" data-del="' + d.id + '"><i class="fa-solid fa-trash"></i> Xóa</button></div>' : '') + '</div>';
+      (admin ? '<div class="td-acts"><button class="btn btn-outline btn-sm" data-reads="' + d.id + '"><i class="fa-solid fa-eye"></i> Người đọc</button><button class="btn btn-outline btn-sm" data-edit="' + d.id + '"><i class="fa-solid fa-pen"></i> Sửa</button><button class="btn btn-ghost btn-sm" data-del="' + d.id + '"><i class="fa-solid fa-trash"></i> Xóa</button></div>' : '') + '</div>';
   }
 
   function updateGrid() {
@@ -483,6 +483,7 @@
     root.addEventListener('click', function (e) {
       var t = e.target, el;
       if ((el = t.closest('[data-bm]'))) { e.stopPropagation(); toggleBookmark(el.dataset.bm); return; }
+      if ((el = t.closest('[data-reads]'))) { e.stopPropagation(); openReads(el.dataset.reads); return; }
       if ((el = t.closest('[data-edit]'))) { e.stopPropagation(); openEdit(el.dataset.edit); return; }
       if ((el = t.closest('[data-del]'))) {
         e.stopPropagation(); var d = S.docs.get(el.dataset.del); if (!d) return;
@@ -493,6 +494,7 @@
       if ((el = t.closest('[data-act]'))) {
         var a = el.dataset.act;
         if (a === 'upload') openUpload();
+        else if (a === 'reads') openReads();
         else if (a === 'groups') openGroups();
         else if (a === 'clearhist') confirmBox('Xóa lịch sử đọc?', 'Toàn bộ lịch sử đọc của bạn sẽ bị xóa.', function () {
           var b = db().batch(); S.history.forEach(function (v, id) { b.delete(db().collection('users').doc(S.uid).collection(COL.HIS).doc(id)); }); b.commit().catch(function (er) { toast('error', 'Lỗi', er.message); });
@@ -517,6 +519,37 @@
   }
 
   /* ============================ 10) MODAL CHUNG ============================ */
+  /* ========== THEO DÕI LƯỢT ĐỌC ========== */
+  function trackRead(docId, extra) {
+    var u = Env.user(); if (!u || !db()) return;
+    db().collection('docReads').doc(docId + '_' + u.uid).set(Object.assign({ docId: docId, uid: u.uid, email: u.email || '', displayName: u.displayName || Env.email().split('@')[0] }, extra), { merge: true })
+      .catch(function (e) { console.warn('[TaiLieu] docReads', e); });
+  }
+  async function openReads(docId) {
+    if (!Env.isAdmin()) return;
+    var d = docId && S.docs.get(docId);
+    var m = modal('<h3 id="tdRT"></h3><div id="tdRB">Đang tải...</div>', true), box = $('#tdRB', m.el);
+    $('#tdRT', m.el).textContent = d ? 'Người đã đọc: ' + d.title : 'Theo dõi đọc tài liệu';
+    try {
+      var q = db().collection('docReads'); if (d) q = q.where('docId', '==', docId);
+      var rows = (await q.get()).docs.map(function (x) { return x.data(); }).filter(function (r) { return S.docs.has(r.docId); })
+        .sort(function (a, b) { return String(b.lastReadAt).localeCompare(String(a.lastReadAt)); });
+      var html = rows.length ? '<table style="width:100%;border-collapse:collapse;font-size:13px;text-align:left"><tr><th>Học viên</th>' + (d ? '' : '<th>Tài liệu</th>') + '<th>Số lần</th><th>Thời gian đọc</th><th>Lần cuối</th></tr>' + rows.map(function (r) {
+        return '<tr style="border-top:1px solid var(--card-border)"><td style="padding:8px 4px">' + esc(r.displayName) + '<br><small>' + esc(r.email) + '</small></td>' + (d ? '' : '<td>' + esc(S.docs.get(r.docId).title) + '</td>') +
+          '<td>' + (r.count || 0) + '</td><td>' + fmtDur(r.totalSec) + '</td><td>' + (r.lastReadAt ? new Date(r.lastReadAt).toLocaleString('vi-VN') : '') + '</td></tr>';
+      }).join('') + '</table>' : '<p>Chưa có lượt đọc nào được ghi nhận.</p>';
+      if (d) {
+        var read = {}; rows.forEach(function (r) { read[r.uid] = 1; });
+        var allow = (d.allowedEmails || []).map(function (e) { return String(e).toLowerCase(); });
+        var unread = (await db().collection('users').get()).docs.filter(function (x) {
+          var v = x.data(); return !read[x.id] && v.approved === true && v.role !== 'admin' && (d.visibility === 'all' || allow.indexOf(String(v.email || '').toLowerCase()) > -1);
+        }).map(function (x) { return esc(x.data().email); });
+        html += '<h4>Chưa đọc (' + unread.length + ')</h4><p style="font-size:13px">' + (unread.join(', ') || 'Không có') + '</p>';
+      }
+      box.innerHTML = '<div style="max-height:65vh;overflow:auto">' + html + '</div>';
+    } catch (e) { box.textContent = 'Không tải được: ' + e.message + ' (kiểm tra Firestore Rules)'; }
+  }
+
   function modal(html, wide) {
     var ov = document.createElement('div'); ov.className = 'td-ov';
     ov.innerHTML = '<div class="td-modal' + (wide ? ' wide' : '') + '">' + html + '</div>';
@@ -721,6 +754,7 @@
     window.scrollTo({ top: 0 });
     // Ghi lịch sử
     db().collection('users').doc(S.uid).collection(COL.HIS).doc(id).set({ docId: id, lastReadAt: new Date().toISOString(), count: FV().increment(1) }, { merge: true }).catch(function () { });
+    trackRead(id, { docTitle: d.title, lastReadAt: new Date().toISOString(), count: FV().increment(1) });
     try {
       var blob = await loadBlob(d); if (!S.reader || S.reader.id !== id) return;
       var dl = $('#tdDl'); if (dl) { dl.disabled = false; dl.onclick = function () { var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = d.fileName || d.title; a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000); }; }
@@ -795,6 +829,7 @@
     var r = S.reader, sec = Math.round((Date.now() - r.t0) / 1000);
     if (r.url) { try { URL.revokeObjectURL(r.url); } catch (e) { } }
     S.reader = null;
+    if (sec >= 3) trackRead(r.id, { totalSec: FV().increment(Math.min(sec, 7200)) });
     if (sec >= 3 && S.uid && db()) db().collection('users').doc(S.uid).collection(COL.HIS).doc(r.id).set({ totalSec: FV().increment(sec) }, { merge: true }).catch(function () { });
     if (!silent) render();
   }
@@ -823,7 +858,7 @@
   }
   window.addEventListener('beforeunload', function () { leaveReader(true); });
 
-  function init() { css(); injectDom(); wireRoot(); hook(); }
+  function init() { css(); injectDom(); wireRoot(); hook(); window.addEventListener('pagehide', function () { leaveReader(true); }); }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 
   window.TaiLieu = {
