@@ -93,6 +93,7 @@
     if (S.started) return;
     var u = Env.user(); if (!u || !Env.db()) return;
     S.started = true; S.uid = u.uid;
+    loadStats();
     S.decksP = new Promise(function (r) { S.resolveDecks = r; });
     S.unsubs.push(dRef().onSnapshot(function (s) {
       S.decks = new Map(s.docs.map(function (d) { return [d.id, Object.assign({ id: d.id }, d.data())]; }));
@@ -101,9 +102,138 @@
     }, onErr));
   }
   function stop() {
+    flush(); TK.uid = null; TK.learned = null; TK.words = {}; TK.sec = 0; S.game = null;
     S.unsubs.forEach(function (f) { try { f(); } catch (e) { } }); S.unsubs = [];
     if (S.unCards) { S.unCards(); S.unCards = null; }
     S.started = false; S.decksP = null; S.resolveDecks = null; S.decks = new Map(); S.cards = []; S.view = 'list'; S.deckId = null; S.sess = null;
+  }
+
+  /* ========== THỜI GIAN HỌC + TỪ ĐÃ HỌC ========== */
+  var TK = { sec: 0, words: {}, learned: null, last: Date.now(), uid: null };
+  var isAdmin = function () { try { return !!AuthManager.isAdmin(); } catch (e) { return false; } };
+  var dayKey = function (d) { d = d || new Date(); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); };
+  var dur = function (s) { s = s || 0; var h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return (h ? h + ' giờ ' : '') + (h || m ? m + ' phút' : s + ' giây'); };
+  function loadStats() {
+    var uid = S.uid; TK.uid = uid; TK.learned = null;
+    Env.db().collection('flashStats').doc(uid).get().then(function (s) {
+      if (TK.uid === uid) TK.learned = Object.assign({}, (s.exists && s.data().learned) || {}, TK.words);
+    }).catch(function (e) { console.warn('[Flashcard] flashStats', e); });
+  }
+  function mark(c) {
+    var w = { q: String(c.q).slice(0, 80), m: lvOf(c) === 3 ? 1 : 0 };
+    TK.words[c.id] = w; if (TK.learned) TK.learned[c.id] = w;
+  }
+  function flush() {
+    var u = Env.user(), sec = TK.sec, words = TK.words;
+    if (!u || u.uid !== TK.uid || (!sec && !Object.keys(words).length)) return;
+    TK.sec = 0; TK.words = {};
+    var who = { uid: u.uid, email: u.email || '', displayName: u.displayName || String(u.email || '').split('@')[0], photoURL: u.photoURL || '' };
+    var days = {}; days[dayKey()] = FV().increment(sec);
+    var st = Object.assign({ totalSec: FV().increment(sec), days: days, lastStudyAt: new Date().toISOString() }, who);
+    if (Object.keys(words).length) st.learned = words;
+    Env.db().collection('flashStats').doc(u.uid).set(st, { merge: true }).catch(function (e) {
+      TK.sec += sec; TK.words = Object.assign(words, TK.words); console.warn('[Flashcard] lưu thời gian', e);
+    });
+    var lb = Object.assign({ flashTimeSec: FV().increment(sec) }, who);
+    if (TK.learned) lb.flashWords = Object.keys(TK.learned).length;
+    Env.db().collection('leaderboard').doc(u.uid).set(lb, { merge: true }).catch(function (e) { console.warn('[Flashcard] leaderboard', e); });
+  }
+  // Chỉ đếm khi đang học/chơi, tab đang mở và có thao tác trong 60 giây gần nhất
+  ['pointerdown', 'keydown', 'pointermove', 'touchstart'].forEach(function (ev) { document.addEventListener(ev, function () { TK.last = Date.now(); }, { passive: true }); });
+  setInterval(function () {
+    var v = $('#view-flashcard');
+    var busy = (S.view === 'study' && S.sess) || (S.view === 'game' && S.game && !S.game.over);
+    if (S.started && busy && v && v.classList.contains('active') && !document.hidden && Date.now() - TK.last < 60000) { if (++TK.sec >= 20) flush(); }
+    else if (TK.sec || Object.keys(TK.words).length) flush();
+  }, 1000);
+  document.addEventListener('visibilitychange', function () { if (document.hidden) flush(); });
+
+  /* ========== TRÒ CHƠI TỪ VỰNG (không đổi lịch SM-2) ========== */
+  var GAMES = [['quiz', 'fa-circle-question', 'Trắc nghiệm'], ['match', 'fa-puzzle-piece', 'Ghép cặp'], ['type', 'fa-keyboard', 'Gõ từ'], ['scramble', 'fa-shuffle', 'Xếp chữ']];
+  var gameBtns = function (n) { return '<div class="fc-row" style="margin-top:10px"><b style="font-size:13px">Trò chơi:</b>' + GAMES.map(function (g) { return '<button class="btn btn-outline btn-sm" data-game="' + g[0] + '"' + (n ? '' : ' disabled') + '><i class="fa-solid ' + g[1] + '"></i> ' + g[2] + '</button>'; }).join('') + '</div>'; };
+  function startGame(type) {
+    var list = shuffle(S.cards);
+    if (type === 'scramble') list = list.filter(function (c) { var n = c.q.trim().length; return n > 2 && n <= 30; });
+    if (type === 'quiz' && uniq(list.map(function (c) { return c.a; })).length < 4) return toast('warn', 'Chưa đủ thẻ', 'Trắc nghiệm cần ít nhất 4 đáp án khác nhau');
+    if (type === 'match' && list.length < 3) return toast('warn', 'Chưa đủ thẻ', 'Ghép cặp cần ít nhất 3 thẻ');
+    if (!list.length) return toast('warn', 'Chưa có thẻ phù hợp', 'Xếp chữ cần từ dài 3–30 ký tự');
+    list = list.slice(0, type === 'match' ? 6 : 10);
+    var g = { type: type, list: list, i: 0, score: 0, wrong: 0, t0: Date.now(), over: false, lock: false, sel: null, gone: {} };
+    if (type === 'match') g.tiles = shuffle(list.reduce(function (a, c) { return a.concat([{ id: c.id, k: 'q', t: c.q }, { id: c.id, k: 'a', t: c.a }]); }, []));
+    S.game = g; S.view = 'game'; TK.last = Date.now(); renderGame();
+  }
+  function renderGame() {
+    var g = S.game, c = g.list[g.i], body = '', title = GAMES.filter(function (x) { return x[0] === g.type; })[0][2];
+    if (g.over) {
+      body = '<div style="text-align:center"><h3>' + (g.type === 'match' ? 'Ghép xong trong ' + dur(Math.round((g.end - g.t0) / 1000)) + ', sai ' + g.wrong + ' lần' : 'Bạn đúng ' + g.score + '/' + g.list.length + ' câu') + '</h3><button class="btn btn-primary" data-game="' + g.type + '">Chơi lại</button></div>';
+    } else if (g.type === 'match') {
+      body = '<div class="fc-tiles">' + g.tiles.map(function (x, i) { return '<button class="fc-tile' + (g.sel === i ? ' on' : '') + '" data-g="pick" data-i="' + i + '"' + (g.gone[x.id] ? ' style="visibility:hidden"' : '') + '>' + esc(x.t) + '</button>'; }).join('') + '</div>';
+    } else if (g.type === 'quiz') {
+      var others = shuffle(uniq(S.cards.map(function (x) { return x.a; })).filter(function (a) { return a !== c.a; })).slice(0, 3);
+      g.opts = shuffle(others.concat([c.a]));
+      body = '<h3 class="fc-gq">' + esc(c.q) + '</h3><div class="fc-tiles one">' + g.opts.map(function (a, i) { return '<button class="fc-tile" data-g="opt" data-i="' + i + '">' + esc(a) + '</button>'; }).join('') + '</div>';
+    } else {
+      var mix = g.type === 'scramble' ? '<div class="fc-gq" style="letter-spacing:3px">' + esc(shuffle(Array.from(c.q.trim())).join(' ')) + '</div>' : '';
+      body = '<p class="fc-gq">' + esc(c.a) + '</p>' + mix + '<input id="fcGIn" class="fc-gin" placeholder="Gõ từ rồi nhấn Enter" autocomplete="off" autocapitalize="off"><div class="fc-row" style="justify-content:center;margin-top:10px"><button class="btn btn-primary" data-g="check">Kiểm tra</button></div><div id="fcGMsg" class="fc-gq"></div>';
+    }
+    $('#fcRoot').innerHTML = '<div class="card fc-study" style="padding:18px"><div class="fc-row" style="justify-content:space-between"><button class="btn btn-outline btn-sm" data-act="exit">Thoát</button><b>' + title + '</b><span>' + (g.type === 'match' ? Object.keys(g.gone).length : Math.min(g.i + 1, g.list.length)) + '/' + g.list.length + '</span></div>' + body + '</div>';
+    var inp = $('#fcGIn'); if (inp) { inp.focus(); inp.onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); play('check'); } }; }
+  }
+  function nextQ(g, ms) {
+    setTimeout(function () {
+      if (S.game !== g || S.view !== 'game') return;
+      g.lock = false; g.i++; if (g.i >= g.list.length) { g.over = true; flush(); } renderGame();
+    }, ms);
+  }
+  function play(kind, el) {
+    var g = S.game; if (!g || g.over || g.lock) return;
+    var c = g.list[g.i];
+    if (kind === 'opt') {
+      g.lock = true;
+      var ok = g.opts[+el.dataset.i] === c.a; if (ok) { g.score++; mark(c); }
+      $$('.fc-tile').forEach(function (b, i) { if (g.opts[i] === c.a) b.classList.add('ok'); });
+      if (!ok) el.classList.add('no');
+      nextQ(g, 900);
+    } else if (kind === 'check') {
+      var val = $('#fcGIn').value.trim(); if (!val) return;
+      g.lock = true;
+      var right = norm(val) === norm(c.q.trim()); if (right) { g.score++; mark(c); }
+      $('#fcGMsg').textContent = right ? '✅ Chính xác: ' + c.q : '❌ Đáp án: ' + c.q;
+      nextQ(g, right ? 900 : 2000);
+    } else {
+      var i = +el.dataset.i, x = g.tiles[i], y = g.tiles[g.sel];
+      if (g.sel === null || g.sel === i) g.sel = g.sel === i ? null : i;
+      else {
+        if (x.id === y.id && x.k !== y.k) { g.gone[x.id] = 1; mark(cardById(x.id) || g.list.filter(function (k) { return k.id === x.id; })[0]); }
+        else g.wrong++;
+        g.sel = null;
+        if (Object.keys(g.gone).length === g.list.length) { g.over = true; g.end = Date.now(); flush(); }
+      }
+      renderGame();
+    }
+  }
+
+  /* ========== BÁO CÁO CHO ADMIN ========== */
+  function adminButton() {
+    if (isAdmin()) $('#fcRoot').insertAdjacentHTML('afterbegin', '<div style="text-align:right;margin-bottom:10px"><button class="btn btn-primary btn-sm" data-act="report"><i class="fa-solid fa-chart-column"></i> Theo dõi học viên</button></div>');
+  }
+  async function openReport() {
+    if (!isAdmin()) return;
+    var m = modal('<h3>Thời gian học flashcard</h3><div id="fcRep">Đang tải...</div>', true), box = $('#fcRep', m.el);
+    try {
+      var rows = (await Env.db().collection('flashStats').get()).docs.map(function (d) { return d.data(); }).sort(function (a, b) { return (b.totalSec || 0) - (a.totalSec || 0); });
+      var week = []; for (var i = 0; i < 7; i++) week.push(dayKey(new Date(Date.now() - i * 86400000)));
+      box.innerHTML = rows.length ? '<div style="max-height:65vh;overflow:auto"><table class="fc-tbl"><tr><th>Học viên</th><th>Tổng giờ học</th><th>7 ngày</th><th>Từ đã học</th><th>Thuộc chắc</th><th>Lần cuối</th></tr>' + rows.map(function (r) {
+        var w = Object.keys(r.learned || {}).map(function (k) { return r.learned[k]; }), days = r.days || {};
+        return '<tr><td><b>' + esc(r.displayName) + '</b><br><small>' + esc(r.email) + '</small></td><td>' + dur(r.totalSec) + '</td><td>' + dur(week.reduce(function (s, k) { return s + (days[k] || 0); }, 0)) + '</td><td>' +
+          '<details><summary>' + w.length + ' từ</summary>' + w.map(function (x) { return esc(x.q); }).join(', ') + '</details></td><td>' + w.filter(function (x) { return x.m; }).length + '</td><td>' + (r.lastStudyAt ? new Date(r.lastStudyAt).toLocaleString('vi-VN') : '') + '</td></tr>';
+      }).join('') + '</table></div>' : 'Chưa có học viên nào học flashcard.';
+    } catch (e) { box.textContent = 'Không tải được: ' + e.message + ' (kiểm tra Firestore Rules)'; }
+  }
+  function gameCss() {
+    var st = document.createElement('style');
+    st.textContent = '.fc-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;margin-top:14px}.fc-tiles.one{grid-template-columns:1fr}.fc-tile{min-height:64px;padding:10px;border-radius:12px;border:2px solid var(--card-border);background:var(--card-bg-solid);color:var(--text-main);cursor:pointer;overflow-wrap:anywhere}.fc-tile.on{border-color:var(--accent)}.fc-tile.ok{border-color:#16c784}.fc-tile.no{border-color:#ef4444}.fc-gq{text-align:center;margin:16px 0;font-size:18px}.fc-gin{width:100%;box-sizing:border-box;padding:12px;font-size:16px;text-align:center;border-radius:10px;border:2px solid var(--card-border);background:var(--card-bg-solid);color:var(--text-main)}.fc-tbl{width:100%;border-collapse:collapse;font-size:13px}.fc-tbl th,.fc-tbl td{padding:8px;text-align:left;vertical-align:top;border-bottom:1px solid var(--card-border)}';
+    document.head.appendChild(st);
   }
 
   /* ---------- thao tác dữ liệu ---------- */
@@ -283,14 +413,15 @@
   }
   function render() {
     if (!$('#fcRoot')) return;
-    if (S.view === 'list') renderList(); else if (S.view === 'deck') renderDeck(); else renderStudy();
+    if (S.view === 'list') renderList(); else if (S.view === 'deck') renderDeck(); else if (S.view === 'game') renderGame(); else renderStudy();
     window.scrollTo({ top: 0 });
   }
   var opts = function (list, cur, first) { return '<option value="">' + first + '</option>' + list.map(function (x) { return '<option value="' + esc(x) + '"' + (x === cur ? ' selected' : '') + '>' + esc(x) + '</option>'; }).join(''); };
   var pctOf = function (d) { return d.total ? Math.round((d.mastered || 0) / d.total * 100) : 0; };
 
   /* ---------- DANH SÁCH BỘ THẺ ---------- */
-  function renderList() {
+  function renderList() { renderListBase(); adminButton(); }
+  function renderListBase() {
     var root = $('#fcRoot'), f = S.f, decks = Array.from(S.decks.values());
     var subjects = uniq(decks.map(function (d) { return d.subject; }));
     var topics = uniq(decks.filter(function (d) { return !f.subject || d.subject === f.subject; }).map(function (d) { return d.topic; }));
@@ -341,7 +472,7 @@
       '<button class="btn btn-outline btn-sm" data-mode="new"' + (newN ? '' : ' disabled') + '><i class="fa-solid fa-seedling"></i> Học thẻ mới (' + nb + ')</button>' +
       '<button class="btn btn-outline btn-sm" data-mode="free"' + (total ? '' : ' disabled') + ' title="Luyện thêm, không thay đổi lịch SM-2"><i class="fa-solid fa-play"></i> Ôn tự do</button>' +
       '<button class="btn btn-outline btn-sm" data-act="addcard"><i class="fa-solid fa-plus"></i> Thêm thẻ</button><button class="btn btn-outline btn-sm" data-act="importdeck"><i class="fa-solid fa-file-import"></i> Nhập file</button>' +
-      '<button class="btn btn-ghost btn-sm" data-dedit="' + d.id + '"><i class="fa-solid fa-pen"></i> Sửa bộ thẻ</button></div></div>';
+      '<button class="btn btn-ghost btn-sm" data-dedit="' + d.id + '"><i class="fa-solid fa-pen"></i> Sửa bộ thẻ</button></div>' + gameBtns(total) + '</div>';
     var q = norm(S.cq), list = S.cards.filter(function (c) { return !q || norm(c.q + ' ' + c.a).indexOf(q) > -1; }), box = $('#fcCards');
     var shown = list.slice(0, 200);
     box.innerHTML = shown.length ? shown.map(function (c) {
@@ -414,6 +545,7 @@
       }
       if (qv < 3) { s.relearn[id] = true; s.queue.splice(Math.min(3, s.queue.length), 0, id); } else s.done++;
     }
+    if (qv >= 3) mark(c);
     renderStudy();
   }
   function renderSummary() {
@@ -552,6 +684,8 @@
     root.addEventListener('click', function (e) {
       var t = e.target, el;
       if ((el = t.closest('[data-lv]'))) return rate(+el.dataset.lv);
+      if ((el = t.closest('[data-game]'))) { if (!el.disabled) startGame(el.dataset.game); return; }
+      if ((el = t.closest('[data-g]'))) return play(el.dataset.g, el);
       if ((el = t.closest('[data-mode]'))) { if (el.disabled) return; return startStudy(el.dataset.mode); }
       if ((el = t.closest('[data-study]'))) { e.stopPropagation(); return openDeck(el.dataset.study, 'auto'); }
       if ((el = t.closest('[data-dedit]'))) { e.stopPropagation(); return openDeckForm(el.dataset.dedit); }
@@ -569,6 +703,7 @@
         else if (a === 'importdeck') openImport(S.deckId); else if (a === 'addcard') openCardForm();
         else if (a === 'exit') { S.view = 'deck'; S.sess = null; render(); }
         else if (a === 'queue') SRS.start();
+        else if (a === 'report') openReport();
       }
     });
     root.addEventListener('input', function (e) {
@@ -612,7 +747,7 @@
     } catch (e) { }
   }
 
-  function init() { css(); injectDom(); wireRoot(); hook(); registerSrs(); }
+  function init() { css(); gameCss(); injectDom(); wireRoot(); hook(); registerSrs(); }
   window.addEventListener('srs:change', function () { if (S.view === 'list') paintQueue(); });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 
