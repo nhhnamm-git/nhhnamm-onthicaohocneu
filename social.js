@@ -19,7 +19,8 @@
 
    TÍNH NĂNG: bảng tin realtime (đăng chữ/ảnh/file/code/link/bình chọn/câu hỏi,
    cảm xúc, bình luận đa cấp, chia sẻ lại, lưu bài, ghim, báo cáo), kết bạn /
-   theo dõi / chặn, nhắn tin riêng realtime (cửa sổ nổi, đang nhập, chưa đọc),
+   theo dõi / chặn, nhắn tin riêng realtime (cửa sổ nổi, đang nhập, chưa đọc,
+   sửa/thu hồi tin nhắn, tag @tên / @everyone),
    phòng chat chung, nhóm (bảng tin + chat nhóm), thông báo realtime, đang trực
    tuyến, tìm kiếm người/bài/#hashtag, hồ sơ + EXP + cấp + huy hiệu, bảng xếp
    hạng, xu hướng, quản trị (xoá bài, khoá tài khoản, xử lý báo cáo).
@@ -435,23 +436,89 @@
       const me = Env.user(); if (!me) return 0;
       return State.convs.filter(c => c.lastFrom && c.lastFrom !== me.uid && ((c.seen || {})[me.uid] || 0) < ms(c.updatedAt)).length;
     },
-    // o: {ref, key, metaRef, otherUid, compact, showNames, afterSend, onMessages}
+    // o: {ref, key, metaRef, otherUid, compact, showNames, afterSend, onMessages, mentionUsers}
     mount(el, o) {
       const me = Env.user();
       el.innerHTML = `<div class="soc-msgs"></div><div class="soc-typing" hidden>đang nhập…</div>
+        <div class="soc-m-sugg" hidden></div>
         <div class="soc-emo" hidden>${EMOJIS.map(e => `<button type="button">${e}</button>`).join('')}</div>
         <div class="soc-inrow"><button type="button" class="soc-ib" data-a="emo" title="Emoji"><i class="fa-regular fa-face-smile"></i></button>
         <button type="button" class="soc-ib" data-a="img" title="Gửi ảnh"><i class="fa-solid fa-image"></i></button><input type="file" accept="image/*" hidden>
-        <input type="text" class="soc-txt" placeholder="Nhắn tin..." maxlength="1000"><button type="button" class="soc-ib pri" data-a="send"><i class="fa-solid fa-paper-plane"></i></button></div>`;
-      const body = $('.soc-msgs', el), input = $('.soc-txt', el), emo = $('.soc-emo', el), typing = $('.soc-typing', el);
+        <input type="text" class="soc-txt" placeholder="Nhắn tin... (gõ @ để tag tên)" maxlength="1000"><button type="button" class="soc-ib pri" data-a="send"><i class="fa-solid fa-paper-plane"></i></button></div>`;
+      const body = $('.soc-msgs', el), input = $('.soc-txt', el), emo = $('.soc-emo', el), typing = $('.soc-typing', el), sugg = $('.soc-m-sugg', el);
+
+      // Helper lấy danh sách người có thể tag khi gõ @
+      const getMentionList = () => {
+        const list = [{ uid: 'everyone', displayName: 'everyone', isAll: true, photoURL: '' }];
+        const src = Array.isArray(o.mentionUsers) && o.mentionUsers.length
+          ? o.mentionUsers
+          : [...State.profiles.values()];
+        const seen = new Set();
+        src.forEach(p => {
+          if (!p || !p.displayName || seen.has(p.uid)) return;
+          if (p.uid === me.uid && !o.showNames) return;
+          seen.add(p.uid);
+          list.push(p);
+        });
+        return list;
+      };
+
+      let suggIdx = 0, suggItems = [], mentionStart = -1;
+      const hideSugg = () => { sugg.hidden = true; suggItems = []; mentionStart = -1; };
+      const applyMention = (item) => {
+        const val = input.value, pos = input.selectionStart != null ? input.selectionStart : val.length;
+        const before = val.slice(0, mentionStart);
+        const after = val.slice(pos);
+        const tag = '@' + item.displayName + ' ';
+        input.value = before + tag + after;
+        const np = (before + tag).length;
+        input.focus();
+        try { input.setSelectionRange(np, np); } catch (e) { }
+        hideSugg();
+      };
+      const renderSugg = () => {
+        if (!suggItems.length) { hideSugg(); return; }
+        if (suggIdx >= suggItems.length) suggIdx = 0;
+        if (suggIdx < 0) suggIdx = suggItems.length - 1;
+        sugg.innerHTML = suggItems.map((it, i) => `
+          <button type="button" class="soc-m-si ${i === suggIdx ? 'on' : ''}" data-i="${i}">
+            ${it.isAll ? '<span class="soc-m-sall"><i class="fa-solid fa-users"></i></span>' : UI.avatar(it.photoURL, it.displayName, 24)}
+            <span><b>@${esc(it.displayName)}</b>${it.isAll ? ' <small class="soc-muted">(Tag tất cả)</small>' : ''}</span>
+          </button>`).join('');
+        sugg.hidden = false;
+        $$('.soc-m-si', sugg).forEach(b => b.onmousedown = e => {
+          e.preventDefault();
+          applyMention(suggItems[+b.dataset.i]);
+        });
+      };
+      const updateMention = () => {
+        const val = input.value, pos = input.selectionStart != null ? input.selectionStart : val.length;
+        const slice = val.slice(0, pos);
+        const m = slice.match(/(?:^|\s)@([^\s@]*)$/);
+        if (!m) { hideSugg(); return; }
+        mentionStart = slice.length - m[1].length - 1;
+        const q = m[1].toLowerCase();
+        suggItems = getMentionList().filter(p => (p.displayName || '').toLowerCase().includes(q)).slice(0, 8);
+        suggIdx = 0;
+        renderSugg();
+      };
+
       const send = async payload => {
         if (State.myProfile && State.myProfile.banned) return toast('error', 'Tài khoản đang bị khoá chat');
         if (!rate('msg' + o.key, LIM.MSG_GAP)) return;
         const data = Object.assign({ from: me.uid, fromName: me.displayName || 'Ẩn danh', fromPhoto: me.photoURL || '', text: '', image: null, createdAt: TS() }, payload);
         try { await o.ref.add(data); if (o.afterSend) o.afterSend(data); } catch (e) { toast('error', 'Không gửi được', e.message); }
       };
-      const doSend = () => { const t = input.value.trim(); if (!t) return; input.value = ''; send({ text: t }); };
-      input.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); doSend(); } };
+      const doSend = () => { const t = input.value.trim(); if (!t) return; input.value = ''; hideSugg(); send({ text: t }); };
+      input.onkeydown = e => {
+        if (!sugg.hidden && suggItems.length) {
+          if (e.key === 'ArrowDown') { e.preventDefault(); suggIdx++; renderSugg(); return; }
+          if (e.key === 'ArrowUp') { e.preventDefault(); suggIdx--; renderSugg(); return; }
+          if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); applyMention(suggItems[suggIdx]); return; }
+          if (e.key === 'Escape') { e.preventDefault(); hideSugg(); return; }
+        }
+        if (e.key === 'Enter') { e.preventDefault(); doSend(); }
+      };
       $('[data-a=send]', el).onclick = doSend;
       $('[data-a=emo]', el).onclick = () => emo.hidden = !emo.hidden;
       $$('button', emo).forEach(b => b.onclick = () => { input.value += b.textContent; input.focus(); });
@@ -460,17 +527,60 @@
       fi.onchange = async () => { const f = fi.files[0]; fi.value = ''; if (!f) return; try { send({ image: await compressImage(f, 700, 160000) }); } catch (e) { toast('error', 'Lỗi ảnh', e.message); } };
 
       let lastTyping = 0;
-      if (o.metaRef) input.addEventListener('input', () => { const n = Date.now(); if (n - lastTyping > 2500) { lastTyping = n; o.metaRef.set({ typing: { [me.uid]: n } }, { merge: true }).catch(() => { }); } });
+      input.addEventListener('input', () => {
+        updateMention();
+        if (o.metaRef) { const n = Date.now(); if (n - lastTyping > 2500) { lastTyping = n; o.metaRef.set({ typing: { [me.uid]: n } }, { merge: true }).catch(() => { }); } }
+      });
+      input.addEventListener('click', updateMention);
+      input.addEventListener('blur', () => setTimeout(hideSugg, 150));
+
+      const formatChatText = (raw) => {
+        let html = md(raw);
+        // Hỗ trợ highlight @everyone và các tên có dấu cách khi đã có trong danh sách
+        html = html.replace(/(^|\s|>)@everyone(?=$|\s|<|[.,!?])/gi, '$1<span class="soc-mention all">@everyone</span>');
+        return html;
+      };
 
       const un1 = o.ref.orderBy('createdAt', 'asc').limitToLast(100).onSnapshot(snap => {
         const msgs = snap.docs.map(docData), stick = body.scrollHeight - body.scrollTop - body.clientHeight < 80;
         body.innerHTML = msgs.length ? msgs.map(m => {
           const mine = m.from === me.uid;
-          return `<div class="soc-m ${mine ? 'me' : ''}">${!mine && o.showNames ? `<span class="soc-m-n" data-uid="${esc(m.from)}">${esc(m.fromName)}</span>` : ''}${m.image ? `<img src="${m.image}" class="soc-m-img">` : ''}${m.text ? `<div class="soc-m-b">${md(m.text)}</div>` : ''}<span class="soc-m-t">${timeAgo(m.createdAt)}</span></div>`;
+          if (m.recalled) {
+            return `<div class="soc-m ${mine ? 'me' : ''}" data-mid="${m.id}">${!mine && o.showNames ? `<span class="soc-m-n" data-uid="${esc(m.from)}">${esc(m.fromName)}</span>` : ''}<div class="soc-m-b recalled"><i>Tin nhắn đã được thu hồi</i></div><span class="soc-m-t">${timeAgo(m.createdAt)}</span></div>`;
+          }
+          const acts = mine ? `<div class="soc-m-acts">
+            ${m.text ? `<button type="button" data-ma="edit" title="Sửa tin nhắn"><i class="fa-solid fa-pen"></i></button>` : ''}
+            <button type="button" data-ma="recall" title="Thu hồi tin nhắn"><i class="fa-solid fa-rotate-left"></i></button>
+          </div>` : '';
+          return `<div class="soc-m ${mine ? 'me' : ''}" data-mid="${m.id}">${!mine && o.showNames ? `<span class="soc-m-n" data-uid="${esc(m.from)}">${esc(m.fromName)}</span>` : ''}<div class="soc-m-wrap">${acts}<div class="soc-m-c">${m.image ? `<img src="${m.image}" class="soc-m-img">` : ''}${m.text ? `<div class="soc-m-b">${formatChatText(m.text)}</div>` : ''}</div></div><span class="soc-m-t">${timeAgo(m.createdAt)}${m.edited ? ' · đã sửa' : ''}</span></div>`;
         }).join('') : '<div class="soc-muted soc-center">Hãy bắt đầu cuộc trò chuyện 👋</div>';
         if (stick || !body.dataset.init) body.scrollTop = body.scrollHeight; body.dataset.init = '1';
         $$('.soc-m-n', body).forEach(n => n.onclick = () => P.openModal(n.dataset.uid));
         $$('.soc-m-img', body).forEach(i => i.onclick = () => Modal.open(`<img src="${i.src}" style="max-width:100%;border-radius:10px">`, { wide: true }));
+        $$('[data-ma]', body).forEach(btn => btn.onclick = e => {
+          e.stopPropagation();
+          const mid = btn.closest('.soc-m').dataset.mid;
+          const m = msgs.find(x => x.id === mid); if (!m) return;
+          if (btn.dataset.ma === 'edit') {
+            Modal.form({
+              title: 'Sửa tin nhắn', submit: 'Lưu thay đổi',
+              fields: [{ id: 't', label: 'Nội dung', type: 'textarea', rows: 3, max: 1000, value: m.text || '' }],
+              onSubmit: async v => {
+                const nt = (v.t || '').trim();
+                if (!nt) { toast('error', 'Tin nhắn không được để trống'); return false; }
+                await o.ref.doc(mid).update({ text: nt, edited: true, updatedAt: TS() });
+                toast('success', 'Đã sửa tin nhắn');
+              }
+            });
+          } else if (btn.dataset.ma === 'recall') {
+            Modal.confirm('Thu hồi tin nhắn?', 'Tin nhắn này sẽ được thu hồi với mọi người.', async () => {
+              try {
+                await o.ref.doc(mid).update({ recalled: true, text: '', image: null, updatedAt: TS() });
+                toast('success', 'Đã thu hồi tin nhắn');
+              } catch (er) { toast('error', 'Không thu hồi được', er.message); }
+            });
+          }
+        });
         if (o.onMessages) o.onMessages(msgs);
       }, onErr('chat'));
       let un2 = null, tm = null;
@@ -891,7 +1001,11 @@
       $$('.soc-subtabs button', box).forEach(b => b.onclick = () => Groups.open(id, b.dataset.s));
       const body = $('#socGBody', box);
       if (sub === 'posts') Feed.create(body, { mode: 'group', groupId: id });
-      else if (sub === 'chat') { body.innerHTML = '<div class="soc-card soc-room" id="socGR"></div>'; Chat.mount($('#socGR', body), { ref: col(COL.GROUPS).doc(id).collection('messages'), key: 'tab_gchat', showNames: true }); }
+      else if (sub === 'chat') {
+        const ps = await Promise.all((g.members || []).map(u => P.fetch(u).catch(() => null)));
+        body.innerHTML = '<div class="soc-card soc-room" id="socGR"></div>';
+        Chat.mount($('#socGR', body), { ref: col(COL.GROUPS).doc(id).collection('messages'), key: 'tab_gchat', showNames: true, mentionUsers: ps.filter(Boolean) });
+      }
       else { const ps = await Promise.all((g.members || []).map(u => P.fetch(u).catch(() => null))); body.innerHTML = `<div class="soc-grid">${ps.filter(Boolean).map(p => Friends.personCard(p)).join('')}</div>`; Friends.wirePeople(body); }
     }
   };
@@ -1015,7 +1129,15 @@
 .soc-lrow{display:flex;align-items:center;gap:12px;padding:10px;border-radius:12px;cursor:pointer}.soc-lrow:hover{background:rgba(20,120,212,.06)}.soc-lrow.top{background:rgba(251,191,36,.09)}.soc-lrow div{flex:1}.soc-lrow div b{display:block;font-size:13.5px}.soc-lrow strong{color:var(--accent);font-size:13px}.soc-rk{width:28px;text-align:center;font-weight:800}
 .soc-conv{display:flex;align-items:center;gap:12px;padding:12px;border-radius:12px;cursor:pointer}.soc-conv:hover{background:rgba(20,120,212,.06)}.soc-conv div{flex:1;min-width:0}.soc-conv b{display:block;font-size:13.5px}.soc-conv span{font-size:12px;color:var(--text-muted);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.soc-conv em{font-size:11px;color:var(--text-muted);font-style:normal}.soc-conv.unread b,.soc-conv.unread span{color:var(--text-main);font-weight:800}
 .soc-msgs{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px}.soc-m{display:flex;flex-direction:column;max-width:80%;align-self:flex-start;align-items:flex-start}.soc-m.me{align-self:flex-end;align-items:flex-end}
-.soc-m-b{background:rgba(20,120,212,.1);padding:8px 12px;border-radius:14px;font-size:13px;word-break:break-word}.soc-m.me .soc-m-b{background:var(--accent);color:#fff}.soc-m.me .soc-m-b a,.soc-m.me .soc-tag{color:#fff}
+.soc-m-wrap{display:flex;align-items:center;gap:6px;max-width:100%}.soc-m-c{display:flex;flex-direction:column;align-items:flex-start}.soc-m.me .soc-m-c{align-items:flex-end}
+.soc-m-acts{display:flex;gap:3px;opacity:0;transition:opacity .15s}.soc-m:hover .soc-m-acts,.soc-m:focus-within .soc-m-acts{opacity:1}
+.soc-m-acts button{width:24px;height:24px;border-radius:50%;background:rgba(20,120,212,.1);color:var(--text-muted);font-size:11px;display:inline-flex;align-items:center;justify-content:center}.soc-m-acts button:hover{background:var(--accent);color:#fff}
+.soc-m-b{background:rgba(20,120,212,.1);padding:8px 12px;border-radius:14px;font-size:13px;word-break:break-word}.soc-m.me .soc-m-b{background:var(--accent);color:#fff}.soc-m.me .soc-m-b a,.soc-m.me .soc-tag,.soc-m.me .soc-mention{color:#fff}
+.soc-m-b.recalled{background:transparent;border:1px dashed var(--card-border);color:var(--text-muted);font-size:12px}
+.soc-mention.all{background:rgba(245,158,11,.18);color:#d97706;padding:0 4px;border-radius:6px}.soc-m.me .soc-mention.all{background:rgba(255,255,255,.22);color:#fff}
+.soc-m-sugg{max-height:190px;overflow-y:auto;border-top:1px solid var(--card-border);background:var(--card-bg-solid);padding:4px}.soc-m-sugg[hidden]{display:none}
+.soc-m-si{display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:6px 10px;border-radius:8px;font-size:12.5px;color:var(--text-main)}.soc-m-si:hover,.soc-m-si.on{background:rgba(20,120,212,.12)}
+.soc-m-sall{width:24px;height:24px;border-radius:50%;background:rgba(245,158,11,.18);color:#d97706;display:inline-flex;align-items:center;justify-content:center;font-size:11px;flex-shrink:0}
 .soc-m-n{font-size:11px;font-weight:800;color:var(--accent);margin:0 4px 2px;cursor:pointer}.soc-m-t{font-size:10px;color:var(--text-muted);margin-top:2px}.soc-m-img{max-width:200px;border-radius:12px;margin-bottom:2px;cursor:zoom-in}
 .soc-typing{font-size:11px;color:var(--accent);font-style:italic;padding:0 14px 4px}.soc-typing[hidden]{display:none}
 .soc-inrow{display:flex;align-items:center;gap:6px;padding:8px;border-top:1px solid var(--card-border)}.soc-txt{flex:1;border:1px solid var(--card-border);border-radius:20px;padding:8px 14px;background:rgba(20,120,212,.05);color:var(--text-main);font-size:13px;min-width:0}
