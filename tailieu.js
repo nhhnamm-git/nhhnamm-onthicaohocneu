@@ -383,7 +383,7 @@
     var banner = $('#tdPermBanner') ? $('#tdPermBanner').outerHTML : '';
     root.innerHTML = banner +
       '<div class="section-head"><div><h2><i class="fa-solid fa-book-bookmark"></i> Tài liệu &amp; đề cương</h2><p>Ngân hàng tài liệu học tập theo môn học, chương và chuyên đề</p></div>' +
-      (admin ? '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-outline btn-sm" data-act="reads"><i class="fa-solid fa-chart-column"></i> Theo dõi đọc</button><button class="btn btn-outline btn-sm" data-act="groups"><i class="fa-solid fa-users-gear"></i> Nhóm học viên</button><button class="btn btn-primary btn-sm" data-act="upload"><i class="fa-solid fa-cloud-arrow-up"></i> Upload tài liệu</button></div>' : '') + '</div>' +
+      (admin ? '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-outline btn-sm" data-act="reads"><i class="fa-solid fa-chart-column"></i> Lịch sử đọc (Admin)</button><button class="btn btn-outline btn-sm" data-act="groups"><i class="fa-solid fa-users-gear"></i> Nhóm học viên</button><button class="btn btn-primary btn-sm" data-act="upload"><i class="fa-solid fa-cloud-arrow-up"></i> Upload tài liệu</button></div>' : '') + '</div>' +
       '<div class="td-tabs">' + [['all', 'fa-folder-open', 'Tất cả'], ['saved', 'fa-bookmark', 'Đã lưu (' + S.bookmarks.size + ')'], ['history', 'fa-clock-rotate-left', 'Lịch sử đọc']].map(function (t) {
         return '<button data-tab="' + t[0] + '" class="' + (S.tab === t[0] ? 'on' : '') + '"><i class="fa-solid ' + t[1] + '"></i> ' + t[2] + '</button>';
       }).join('') + '</div>' +
@@ -494,7 +494,7 @@
       if ((el = t.closest('[data-act]'))) {
         var a = el.dataset.act;
         if (a === 'upload') openUpload();
-        else if (a === 'reads') openReads();
+        else if (a === 'reads') openUserHistory();
         else if (a === 'groups') openGroups();
         else if (a === 'clearhist') confirmBox('Xóa lịch sử đọc?', 'Toàn bộ lịch sử đọc của bạn sẽ bị xóa.', function () {
           var b = db().batch(); S.history.forEach(function (v, id) { b.delete(db().collection('users').doc(S.uid).collection(COL.HIS).doc(id)); }); b.commit().catch(function (er) { toast('error', 'Lỗi', er.message); });
@@ -524,6 +524,68 @@
     var u = Env.user(); if (!u || !db()) return;
     db().collection('docReads').doc(docId + '_' + u.uid).set(Object.assign({ docId: docId, uid: u.uid, email: u.email || '', displayName: u.displayName || Env.email().split('@')[0] }, extra), { merge: true })
       .catch(function (e) { console.warn('[TaiLieu] docReads', e); });
+  }
+
+  /* ---------- LỊCH SỬ TỪNG LẦN ĐỌC (docReadLogs) ---------- */
+  var LOG = null;
+  function startLog(d) {
+    endLog();
+    var u = Env.user(); if (!u || !db()) return;
+    var now = new Date().toISOString();
+    LOG = { ref: db().collection('docReadLogs').doc(), sec: 0 };
+    LOG.ref.set({
+      uid: u.uid, email: u.email || '', displayName: u.displayName || Env.email().split('@')[0],
+      docId: d.id, docTitle: d.title || '', fileName: d.fileName || '', type: d.type || '',
+      startedAt: now, endedAt: now, durationSec: 0
+    }).catch(function (e) { console.warn('[TaiLieu] docReadLogs', e); });
+  }
+  function saveLog() {
+    if (!LOG || !LOG.sec) return;
+    LOG.ref.update({ endedAt: new Date().toISOString(), durationSec: LOG.sec }).catch(function (e) { console.warn('[TaiLieu] docReadLogs', e); });
+  }
+  function endLog() { saveLog(); LOG = null; }
+  // Chỉ đếm khi tab đang mở; lưu mỗi 20 giây để không mất dữ liệu nếu đóng trình duyệt
+  setInterval(function () { if (LOG && !document.hidden && ++LOG.sec % 20 === 0) saveLog(); }, 1000);
+  document.addEventListener('visibilitychange', function () { if (document.hidden) saveLog(); });
+
+  /* ---------- ADMIN: danh sách học viên đã đọc → chi tiết từng lần ---------- */
+  async function openUserHistory() {
+    if (!Env.isAdmin()) return;
+    var m = modal('<h3><i class="fa-solid fa-clock-rotate-left"></i> Lịch sử đọc tài liệu</h3><div id="tdHB">Đang tải...</div><div class="td-actions"><button class="btn btn-outline" id="tdHX">Đóng</button></div>', true), box = $('#tdHB', m.el);
+    $('#tdHX', m.el).onclick = m.close;
+    var table = function (head, body) { return '<div style="max-height:60vh;overflow:auto"><table style="width:100%;border-collapse:collapse;font-size:13px;text-align:left"><tr>' + head.map(function (h) { return '<th style="padding:6px 4px">' + h + '</th>'; }).join('') + '</tr>' + body + '</table></div>'; };
+    var tr = function (cells, attr) { return '<tr ' + (attr || '') + ' style="border-top:1px solid var(--card-border)' + (attr ? ';cursor:pointer' : '') + '">' + cells.map(function (c) { return '<td style="padding:8px 4px;vertical-align:top">' + c + '</td>'; }).join('') + '</tr>'; };
+    var when = function (iso) { return iso ? new Date(iso).toLocaleString('vi-VN') : ''; };
+    var fail = function (e) { box.textContent = 'Không tải được: ' + e.message + ' (kiểm tra Firestore Rules)'; };
+    var users = [];
+    var showUsers = function () {
+      box.innerHTML = users.length ? table(['Học viên', 'Số tài liệu', 'Số lần mở', 'Tổng thời gian', 'Lần cuối'], users.map(function (u, i) {
+        return tr(['<b>' + esc(u.name) + '</b><br><small>' + esc(u.email) + '</small>', u.docs, u.count, fmtDur(u.sec), when(u.last)], 'data-u="' + i + '"');
+      }).join('')) + '<p class="td-path">Bấm vào một học viên để xem từng lần đọc.</p>' : '<p>Chưa có lượt đọc nào được ghi nhận.</p>';
+      $$('[data-u]', box).forEach(function (row) { row.onclick = function () { showUser(users[+row.dataset.u]); }; });
+    };
+    var showUser = async function (u) {
+      box.textContent = 'Đang tải...';
+      try {
+        var logs = (await db().collection('docReadLogs').where('uid', '==', u.uid).get()).docs.map(function (x) { return x.data(); })
+          .sort(function (a, b) { return String(b.startedAt).localeCompare(String(a.startedAt)); });
+        box.innerHTML = '<div style="display:flex;gap:10px;align-items:center;margin-bottom:10px;flex-wrap:wrap"><button class="btn btn-outline btn-sm" id="tdHBk">← Danh sách học viên</button><b>' + esc(u.name) + '</b><span class="td-path">' + esc(u.email) + '</span></div>' +
+          (logs.length ? table(['Bắt đầu đọc', 'Tài liệu', 'Thời lượng', 'Kết thúc'], logs.map(function (r) {
+            return tr([when(r.startedAt), esc(r.docTitle) + '<br><small>' + esc(r.fileName) + '</small>', fmtDur(r.durationSec), when(r.endedAt)]);
+          }).join('')) : '<p>Chưa có lần đọc chi tiết nào (chỉ ghi từ bản cập nhật này).</p>');
+        $('#tdHBk', box).onclick = showUsers;
+      } catch (e) { fail(e); }
+    };
+    try {
+      var map = {};
+      (await db().collection('docReads').get()).docs.forEach(function (x) {
+        var r = x.data(), u = map[r.uid] || (map[r.uid] = { uid: r.uid, name: r.displayName, email: r.email, docs: 0, count: 0, sec: 0, last: '' });
+        u.docs++; u.count += r.count || 0; u.sec += r.totalSec || 0;
+        if (String(r.lastReadAt || '') > u.last) u.last = r.lastReadAt;
+      });
+      users = Object.keys(map).map(function (k) { return map[k]; }).sort(function (a, b) { return String(b.last).localeCompare(String(a.last)); });
+      showUsers();
+    } catch (e) { fail(e); }
   }
   async function openReads(docId) {
     if (!Env.isAdmin()) return;
@@ -755,6 +817,7 @@
     // Ghi lịch sử
     db().collection('users').doc(S.uid).collection(COL.HIS).doc(id).set({ docId: id, lastReadAt: new Date().toISOString(), count: FV().increment(1) }, { merge: true }).catch(function () { });
     trackRead(id, { docTitle: d.title, lastReadAt: new Date().toISOString(), count: FV().increment(1) });
+    startLog(d);
     try {
       var blob = await loadBlob(d); if (!S.reader || S.reader.id !== id) return;
       var dl = $('#tdDl'); if (dl) { dl.disabled = false; dl.onclick = function () { var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = d.fileName || d.title; a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000); }; }
@@ -829,6 +892,7 @@
     var r = S.reader, sec = Math.round((Date.now() - r.t0) / 1000);
     if (r.url) { try { URL.revokeObjectURL(r.url); } catch (e) { } }
     S.reader = null;
+    endLog();
     if (sec >= 3) trackRead(r.id, { totalSec: FV().increment(Math.min(sec, 7200)) });
     if (sec >= 3 && S.uid && db()) db().collection('users').doc(S.uid).collection(COL.HIS).doc(r.id).set({ totalSec: FV().increment(sec) }, { merge: true }).catch(function () { });
     if (!silent) render();
