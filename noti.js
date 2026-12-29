@@ -8,7 +8,7 @@
    toast, và tự "wrap" (không ghi đè) QuizManager.finishQuiz, PdfExamManager.submit,
    UIManager.navigate, CloudSync.teardown — cùng kỹ thuật với các module hiện có.
 
-   NGUỒN THÔNG BÁO (đã rà soát từ source)
+   NGUỒN THÔNG BÁO (đã rà soát từ source + bổ sung thao tác Admin -> User)
    LỊCH HỌC   : trước giờ bắt đầu 30 / 15 / 5 phút (đọc localStorage "learningSchedule",
                 tự bung lịch lặp + ngoại lệ); deadline hôm nay / ngày mai.
    FOREST     : đủ giờ học cũ để đổi Linh Quang; đủ Linh Quang mua cây / vật phẩm /
@@ -16,26 +16,40 @@
    HỌC TẬP    : hoàn thành bài học / chuyên đề (course.js), lượt học flashcard (flashcard.js),
                 bài trắc nghiệm & đề PDF, phiên Pomodoro, mục tiêu ngày, chuỗi ngày học,
                 chuỗi sắp đứt (sau 20h), câu sai đến hạn ôn, đếm ngược ngày thi.
-   CHẤM LUẬN  : bài luận được giáo viên chấm / có nhận xét mới (essaySubmissions).
+   CHẤM LUẬN  : bài luận được giáo viên chấm / có nhận xét mới (essaySubmissions);
+                [MỚI] bài luận bị Admin xoá / thu hồi / yêu cầu làm lại / cập nhật điểm.
    CỘNG ĐỒNG  : thông báo social_* (thích, bình luận, trả lời, kết bạn, theo dõi, chia sẻ,
-                câu trả lời hay nhất), tin nhắn riêng mới, lên cấp / huy hiệu cộng đồng, bị khoá chat.
+                câu trả lời hay nhất), tin nhắn riêng mới, lên cấp / huy hiệu cộng đồng, bị khoá chat;
+                [MỚI] xử lý vi phạm / gỡ bài / cảnh cáo từ Admin.
    THÀNH TÍCH : đổi thứ hạng bảng xếp hạng, vào Top 3, lên cấp (Lv), thêm thành tích / huy hiệu.
    TÀI KHOẢN  : được duyệt, đổi vai trò; thông báo + cập nhật hệ thống do Admin đăng;
-                phiên bản mới của giao diện.
+                phiên bản mới của giao diện;
+                [MỚI] thông báo/thao tác riêng từ Admin (cảnh cáo, từ chối/khoá, cấp/thu hồi quyền),
+                đổi trạng thái tài khoản (pending/approved/suspended/rejected).
    NỘI DUNG   : bài giảng mới, tài liệu mới, đề cộng đồng mới, đề dùng chung mới,
-                ngân hàng 300 câu gốc được cập nhật (kể cả khi bạn offline lúc đó).
+                ngân hàng 300 câu gốc được cập nhật (kể cả khi bạn offline lúc đó);
+                [MỚI] tin tức/bảng tin mới (news), tài liệu/đề bị gỡ hoặc cập nhật quyền.
    HỆ THỐNG   : mất / có lại mạng; sắp tự đăng xuất do không thao tác.
    ADMIN      : bài luận chờ chấm, yêu cầu đăng nhập chờ duyệt, báo cáo vi phạm mới.
 
    LƯU TRỮ: localStorage theo từng tài khoản (examMasterPro_noti_*_<uid>) — tối đa
-   200 thông báo, có chống trùng. Admin đăng thông báo vào Firestore: adminAnnouncements.
+   200 thông báo, có chống trùng. Admin đăng thông báo vào Firestore:
+   - Chung: adminAnnouncements
+   - Riêng / thao tác theo user: adminUserActions (hoặc adminNotifications)
 
-   ‼️ CẦN THÊM 1 RULE VÀO FIRESTORE (các collection còn lại đã có rule sẵn):
+   ‼️ CẦN THÊM RULE VÀO FIRESTORE (các collection còn lại đã có rule sẵn):
      match /adminAnnouncements/{id} {
        allow read: if isAllowed();
        allow write: if isAdmin();
      }
-   (Chưa thêm thì mọi thứ khác vẫn chạy; chỉ phần "thông báo từ Admin" chưa hoạt động.)
+     match /adminUserActions/{id} {
+       allow read: if isAllowed() && (
+         isAdmin() ||
+         request.auth.uid in resource.data.targetUids ||
+         request.auth.token.email in resource.data.targetEmails
+       );
+       allow write: if isAdmin();
+     }
 
    API công khai: Noti.push({cat,title,body,action,level,key}) · Noti.open() ·
    Noti.markAllRead() · Noti.unread() · Noti.list()
@@ -112,7 +126,7 @@
   var S = {
     uid: null, email: '', started: false, admin: false, list: [], seen: {}, st: {}, settings: null,
     open: false, tab: 'list', filter: 'all', unsubs: [], timers: [], warned: false, lastAct: Date.now(),
-    fcSum: false, ann: [], errTags: {}, lastRank: 0
+    fcSum: false, ann: [], errTags: {}, lastRank: 0, essayMap: {}, docIds: {}, examIds: {}
   };
   function K(n) { return 'examMasterPro_noti_' + n + '_' + (S.uid || 'guest'); }
   function loadAll() {
@@ -137,10 +151,6 @@
 
   /* ==========================================================================
      1) PUSH — cửa vào duy nhất để tạo thông báo
-     n: { key, cat, title, body, icon, action, level:'normal'|'high', silent, read, group, ts }
-     key   : chống trùng vĩnh viễn (đã thấy rồi thì bỏ qua)
-     group : gộp vào thông báo CHƯA ĐỌC cùng group thay vì tạo mới (vd tin nhắn)
-     silent: chỉ vào trung tâm thông báo, không toast / âm thanh
      ======================================================================== */
   function push(n) {
     if (!S.started || !n || !n.title) return null;
@@ -338,10 +348,12 @@
   function renderCompose(body) {
     var recent = S.ann.slice(0, 5);
     body.innerHTML = '<div class="nt-set"><div class="nt-f"><label>Tiêu đề *</label><input type="text" id="ntcT" maxlength="120" placeholder="VD: Lịch bảo trì hệ thống"></div>' +
-      '<div class="nt-f"><label>Nội dung</label><textarea id="ntcB" maxlength="600" placeholder="Nội dung gửi tới TẤT CẢ học viên..."></textarea></div>' +
-      '<div class="nt-f"><label>Loại</label><select id="ntcType"><option value="announcement">Thông báo từ Admin</option><option value="update">Cập nhật hệ thống</option></select></div>' +
+      '<div class="nt-f"><label>Nội dung</label><textarea id="ntcB" maxlength="600" placeholder="Nội dung gửi tới học viên..."></textarea></div>' +
+      '<div class="nt-f"><label>Phạm vi gửi</label><select id="ntcScope"><option value="all">Tất cả học viên</option><option value="targeted">Gửi riêng theo UID / Email</option></select></div>' +
+      '<div class="nt-f" id="ntcTargetBox" style="display:none"><label>UID hoặc Email người nhận (cách nhau dấu phẩy)</label><input type="text" id="ntcTarget" placeholder="VD: user@example.com, uid_123"></div>' +
+      '<div class="nt-f"><label>Loại</label><select id="ntcType"><option value="announcement">Thông báo từ Admin</option><option value="update">Cập nhật hệ thống</option><option value="warning">Cảnh cáo / Nhắc nhở</option><option value="moderation">Xử lý vi phạm / Kiểm duyệt</option><option value="account">Thao tác tài khoản / Quyền</option><option value="essay">Thao tác bài luận</option></select></div>' +
       '<div class="nt-row"><label>Đánh dấu quan trọng (hiện toast + âm thanh)<span style="flex:1"></span><input type="checkbox" id="ntcPin"></label></div>' +
-      '<div style="margin-top:12px"><button class="nt-btn pri" data-a="send"><i class="fa-solid fa-paper-plane"></i> Gửi tới mọi người</button></div>' +
+      '<div style="margin-top:12px"><button class="nt-btn pri" data-a="send"><i class="fa-solid fa-paper-plane"></i> Gửi thông báo</button></div>' +
       '<h4>Đã đăng gần đây</h4>' + (recent.length ? recent.map(function (a) {
         return '<div class="nt-row"><span style="flex:1"><b>' + esc(a.title) + '</b><br><span style="color:var(--text-muted);font-size:11.5px">' + timeAgo(a.ms) + '</span></span><button class="nt-btn dng" data-annd="' + a.id + '"><i class="fa-solid fa-trash"></i></button></div>';
       }).join('') : '<div class="nt-empty" style="padding:16px">Chưa có thông báo nào</div>') + '</div>';
@@ -366,6 +378,10 @@
   }
   function onPanelChange(e) {
     var t = e.target;
+    if (t.id === 'ntcScope') {
+      var box = $('#ntcTargetBox'); if (box) box.style.display = t.value === 'targeted' ? '' : 'none';
+      return;
+    }
     if (t.dataset.cat) { S.settings.cats[t.dataset.cat] = t.checked; saveSet(); }
     else if (t.dataset.set) {
       var k = t.dataset.set;
@@ -417,7 +433,6 @@
     if (f === 'yearly') return (d.getFullYear() - an.getFullYear()) % step === 0 && d.getMonth() === an.getMonth() && d.getDate() === an.getDate();
     return false;
   }
-  // Trả về các lần học (occurrence) có ngày gốc trong [-1, +1] ngày quanh hôm nay
   function nearOccurrences() {
     var data = lsRaw('learningSchedule', null), out = [];
     if (!data || !Array.isArray(data.events)) return out;
@@ -471,7 +486,6 @@
     if (!window.Forest || !Forest.getState || !Forest._core) return;
     var d = Forest.getState(); if (!d) return;
     var C = Forest._core, act = { view: 'forest' };
-    // (a) đủ giờ học cũ để đổi Linh Quang
     var L = d.legacy || {}, avail = Math.max(0, (L.baseSec || 0) - (L.convertedSec || 0));
     var units = Math.floor(avail / C.LEGACY.SEC_PER_SPARK), last = S.st.lgUnits || 0;
     if (units < last) { S.st.lgUnits = units; saveSt(); }
@@ -483,7 +497,6 @@
         body: 'Còn ' + C.durText(avail) + ' học cũ chưa quy đổi ≈ ' + units + ' Linh Quang. Vào Study Forest để đổi.', action: act
       });
     }
-    // (b) đủ Linh Quang để mua cây / vật phẩm / mở đất
     var bal = C.balance(d), lv = C.level(C.earned(d)), aff = {}, names = { t: [], d: [], land: false };
     C.SPECIES.forEach(function (s) { var R = C.RARITY[s.r]; if (lv >= R.minLevel && bal >= R.cost && d.trees.length < C.MAX_TREES) aff['t:' + s.id] = s.name; });
     C.DECOS.forEach(function (x) { if (lv >= x.lv && bal >= x.cost) aff['d:' + x.id] = x.name; });
@@ -504,13 +517,11 @@
         push({ cat: 'forest', icon: 'fa-wand-sparkles', title: 'Đủ ' + bal + ' Linh Quang để mua thêm!', body: parts.join(' · '), action: act });
       }
     }
-    // (c) nhiệm vụ đã hoàn thành, chờ nhận thưởng
     C.QUESTS.forEach(function (q) {
       var b = q.scope === 'daily' ? d.day : d.week;
       if (!b || (b.claimed && b.claimed[q.id])) return;
       if (q.get(d) >= q.need) push({ key: 'q:' + q.id + ':' + b.k, cat: 'forest', icon: 'fa-list-check', title: 'Nhiệm vụ hoàn thành: ' + q.t, body: 'Nhận ngay +' + q.reward + ' Linh Quang trong tab Nhiệm vụ.', action: act });
     });
-    // (d) cây lên giai đoạn, rừng lên cấp (Forest đã có toast riêng nên chỉ ghi vào trung tâm)
     var stg = S.st.stg, ns = {};
     d.trees.forEach(function (t) {
       var s = C.stageOf(t); ns[t.id] = s;
@@ -546,7 +557,6 @@
     });
     S.st.cdone = done; S.st.ccat = catDone; saveSt();
   }
-  // flashcard.js không phát sự kiện → nhận biết màn "Hoàn thành lượt học" trên DOM
   function checkFlash() {
     var sum = $('#fcRoot .fc-sum');
     if (sum && !S.fcSum) {
@@ -592,18 +602,15 @@
   }
   function daily() {
     var now = new Date(), today = dayKey(now), log = lsRaw('examMasterPro_dailyLog', {});
-    // đếm ngược ngày thi
     var exam = lsRaw('examMasterPro_tools_exam', '');
     if (exam) {
       var days = Math.round((pk(exam) - pk(today)) / 864e5);
       if ([30, 14, 7, 3, 2, 1, 0].indexOf(days) > -1)
         push({ key: 'exam:' + exam + ':' + days, cat: 'learning', level: days <= 3 ? 'high' : 'normal', icon: 'fa-hourglass-half', title: days === 0 ? '📝 Hôm nay là ngày thi — chúc bạn may mắn!' : 'Còn ' + days + ' ngày nữa là đến ngày thi', body: days === 0 ? 'Bình tĩnh, tự tin và làm hết sức mình nhé.' : 'Rà lại câu sai và các phần còn yếu.', action: { view: 'reviewWrong' } });
     }
-    // chuỗi sắp đứt
     var st = streakOf(log), studied = log[today] && log[today].count > 0;
     if (now.getHours() >= 20 && st > 0 && !studied)
       push({ key: 'risk:' + today, cat: 'learning', level: 'high', icon: 'fa-fire-flame-curved', title: 'Chuỗi ' + st + ' ngày sắp bị đứt!', body: 'Hôm nay bạn chưa học. Chỉ cần 1 phần nhỏ là giữ được chuỗi.', action: { view: 'parts' } });
-    // câu sai đến hạn ôn (cách quãng 1-3 ngày)
     var bank = lsRaw('examMasterPro_wrongBank', {}), gaps = [3, 2, 1], due = 0, total = 0;
     Object.keys(bank).forEach(function (id) {
       total++; var r = bank[id] || {}, tm = Date.parse(r.lastDate || '');
@@ -622,7 +629,6 @@
     });
     S.unsubs.push(un);
   }
-  // Theo dõi nội dung mới bằng mốc createdAt đã lưu → bắt được cả nội dung đăng lúc bạn offline
   function watchNew(name, q, mk) {
     listen(q, function (snap) {
       var max = S.st.cts[name], first = max === undefined, nm = max || 0, fresh = [];
@@ -638,8 +644,37 @@
     }, name);
   }
 
+  function handleAdminUserActionDoc(docId, x, uid) {
+    var ms = tsMs(x.createdAt) || Date.now();
+    var targetsUid = Array.isArray(x.targetUids) ? x.targetUids : [];
+    var targetsEmail = Array.isArray(x.targetEmails) ? x.targetEmails.map(function (e) { return String(e || '').toLowerCase(); }) : [];
+    var isForMe = (targetsUid.indexOf(uid) > -1) || (S.email && targetsEmail.indexOf(S.email) > -1);
+    if (!isForMe) return;
+    if (x.createdByUid === uid || Date.now() - ms > 14 * 864e5) { markSeen('act:' + docId); return; }
+    var t = x.type || 'announcement';
+    var map = {
+      warning: { cat: 'admin', icon: 'fa-triangle-exclamation', level: 'high' },
+      moderation: { cat: 'social', icon: 'fa-shield-halved', level: 'high' },
+      account: { cat: 'account', icon: 'fa-user-shield', level: 'high' },
+      essay: { cat: 'essay', icon: 'fa-pen-nib', level: 'high' },
+      update: { cat: 'system', icon: 'fa-rotate', level: x.pinned ? 'high' : 'normal' },
+      announcement: { cat: 'admin', icon: 'fa-bullhorn', level: x.pinned ? 'high' : 'normal' }
+    };
+    var cfg = map[t] || map.announcement;
+    push({
+      key: 'act:' + docId + ':' + ms,
+      cat: cfg.cat,
+      level: cfg.level,
+      icon: cfg.icon,
+      ts: ms,
+      title: x.title || 'Thông báo riêng từ Admin',
+      body: x.body || '',
+      action: x.action || (t === 'essay' ? A_ESSAY_MINE : t === 'moderation' ? { view: 'social' } : null)
+    });
+  }
+
   function startListeners(db, uid) {
-    // --- hồ sơ tài khoản: được duyệt / đổi vai trò ---
+    // --- hồ sơ tài khoản: được duyệt / đổi vai trò / đổi trạng thái ---
     listen(db.collection('users').doc(uid), function (s) {
       if (!s.exists) return; var d = s.data(), prev = S.st.acc, cur = { role: d.role || 'user', status: d.status || '' };
       var am = tsMs(d.approvedAt);
@@ -647,6 +682,15 @@
         push({ key: 'appr:' + uid + ':' + am, cat: 'account', level: 'high', icon: 'fa-user-check', title: '🎉 Tài khoản đã được duyệt', body: 'Chào mừng bạn' + (d.approvedBy ? ' (duyệt bởi ' + d.approvedBy + ')' : '') + '! Bạn có thể dùng toàn bộ tính năng.', action: { view: 'dashboard' } });
       if (prev && prev.role !== cur.role)
         push({ cat: 'account', level: 'high', icon: 'fa-user-shield', title: cur.role === 'admin' ? 'Bạn được cấp quyền Admin' : 'Quyền Admin đã được thu hồi', body: 'Tải lại trang để áp dụng đầy đủ quyền mới.', action: null });
+      if (prev && prev.status !== cur.status && cur.status) {
+        var stMsg = {
+          suspended: 'Tài khoản của bạn đã bị tạm khoá bởi Admin.',
+          rejected: 'Yêu cầu tài khoản của bạn đã bị từ chối.',
+          approved: 'Tài khoản của bạn đã được kích hoạt lại.'
+        };
+        if (stMsg[cur.status])
+          push({ key: 'st:' + uid + ':' + cur.status + ':' + (tsMs(d.updatedAt) || dayKey()), cat: 'account', level: 'high', icon: cur.status === 'approved' ? 'fa-circle-check' : 'fa-user-lock', title: 'Cập nhật trạng thái tài khoản', body: stMsg[cur.status], action: null });
+      }
       S.st.acc = cur; saveSt();
     }, 'users');
 
@@ -662,13 +706,46 @@
       });
     }, 'adminAnnouncements');
 
-    // --- bài luận: được chấm / nhận xét mới ---
-    listen(db.collection('essaySubmissions').where('studentUid', '==', uid), function (snap) {
+    // --- [MỚI] thông báo & thao tác riêng từ Admin gửi tới từng user ---
+    listen(db.collection('adminUserActions').where('targetUids', 'array-contains', uid).limit(30), function (snap) {
       snap.docChanges().forEach(function (c) {
-        if (c.type === 'removed') return; var x = c.doc.data(); if (x.status !== 'reviewed') return;
-        var rm = tsMs(x.reviewedAt) || 0, name = (x.studentEssay && x.studentEssay.name) || 'Bài luận', key = 'essay:' + c.doc.id + ':' + rm + ':' + hash(x.teacherComment);
+        if (c.type === 'removed') return;
+        handleAdminUserActionDoc(c.doc.id, c.doc.data(), uid);
+      });
+    }, 'adminUserActions-uid');
+    if (S.email) {
+      listen(db.collection('adminUserActions').where('targetEmails', 'array-contains', S.email).limit(30), function (snap) {
+        snap.docChanges().forEach(function (c) {
+          if (c.type === 'removed') return;
+          handleAdminUserActionDoc(c.doc.id, c.doc.data(), uid);
+        });
+      }, 'adminUserActions-email');
+    }
+
+    // --- bài luận: được chấm / nhận xét / [MỚI] bị xoá, thu hồi, yêu cầu làm lại, đổi điểm ---
+    listen(db.collection('essaySubmissions').where('studentUid', '==', uid), function (snap) {
+      var first = !S.essayInit; S.essayInit = true;
+      snap.docChanges().forEach(function (c) {
+        var id = c.doc.id;
+        if (c.type === 'removed') {
+          var prevName = S.essayMap[id] || 'Bài luận';
+          delete S.essayMap[id];
+          if (!first) push({ key: 'essay-del:' + id, cat: 'essay', level: 'high', icon: 'fa-trash-can', title: 'Bài luận "' + clip(prevName, 40) + '" đã bị gỡ', body: 'Admin/giáo viên đã xoá bài nộp này khỏi hệ thống.', action: A_ESSAY_MINE });
+          return;
+        }
+        var x = c.doc.data(), name = (x.studentEssay && x.studentEssay.name) || 'Bài luận';
+        var prevInfo = S.essayMap[id];
+        S.essayMap[id] = name;
+
+        if (x.status === 'rejected' || x.needsResubmit) {
+          var rKey = 'essay-re:' + id + ':' + (tsMs(x.updatedAt) || tsMs(x.reviewedAt) || hash(x.teacherComment));
+          if (!first) push({ key: rKey, cat: 'essay', level: 'high', icon: 'fa-rotate-left', title: 'Yêu cầu làm lại bài luận "' + clip(name, 40) + '"', body: x.teacherComment ? clip(x.teacherComment, 120) : 'Vui lòng kiểm tra lại nhận xét và nộp lại.', action: A_ESSAY_MINE });
+          return;
+        }
+        if (x.status !== 'reviewed') return;
+        var rm = tsMs(x.reviewedAt) || 0, key = 'essay:' + id + ':' + rm + ':' + hash(x.teacherComment) + ':' + (x.teacherScore != null ? x.teacherScore : '');
         if (rm && Date.now() - rm > 3 * 864e5) { markSeen(key); return; }
-        push({ key: key, cat: 'essay', level: 'high', icon: 'fa-pen-nib', title: 'Bài luận "' + clip(name, 40) + '" đã được chấm', body: (x.reviewedBy || 'Giáo viên') + (x.teacherScore != null ? ' chấm ' + x.teacherScore + ' điểm' : ' đã nhận xét') + (x.teacherComment ? ': ' + clip(x.teacherComment, 90) : '.'), action: A_ESSAY_MINE });
+        push({ key: key, cat: 'essay', level: 'high', icon: 'fa-pen-nib', title: (prevInfo ? 'Cập nhật chấm luận "' : 'Bài luận "') + clip(name, 40) + '" đã được chấm', body: (x.reviewedBy || 'Giáo viên') + (x.teacherScore != null ? ' chấm ' + x.teacherScore + ' điểm' : ' đã nhận xét') + (x.teacherComment ? ': ' + clip(x.teacherComment, 90) : '.'), action: A_ESSAY_MINE });
       });
     }, 'essay-mine');
 
@@ -713,14 +790,51 @@
       S.st.slv = lv; S.st.sbd = bd; S.st.banned = !!p.banned; saveSt();
     }, 'social-profile');
 
-    // --- nội dung mới ---
+    // --- nội dung mới + [MỚI] gỡ/cập nhật tài liệu, đề dùng chung, tin tức ---
     watchNew('courseLessons', db.collection('courseLessons'), function (id, d) { return d.visible === false ? null : { cat: 'content', icon: 'fa-clapperboard', title: 'Bài giảng mới', body: d.title || '', action: { view: 'course', lesson: id } }; });
     watchNew('communityExams', db.collection('communityExams').orderBy('createdAt', 'desc').limit(20), function (id, d) { return d.createdByUid === uid ? null : { cat: 'content', icon: 'fa-users', title: 'Đề cộng đồng mới', body: (d.name || 'Đề mới') + ' — bởi ' + (d.createdByEmail || 'thành viên'), action: { view: 'community' } }; });
+    watchNew('news', db.collection('news').orderBy('createdAt', 'desc').limit(20), function (id, d) { return d.visible === false ? null : { cat: 'content', icon: 'fa-newspaper', title: 'Tin tức mới', body: d.title || '', action: { view: 'news' } }; });
     if (!S.admin) {
-      watchNew('sharedCustomExams', db.collection('sharedCustomExams').orderBy('createdAt', 'desc').limit(20), function (id, d) { return { cat: 'content', icon: 'fa-file-circle-plus', title: 'Admin vừa thêm đề mới', body: d.name || '', action: { view: 'customExam' } }; });
+      listen(db.collection('sharedCustomExams').orderBy('createdAt', 'desc').limit(20), function (snap) {
+        var first = !S.examInit; S.examInit = true;
+        snap.docChanges().forEach(function (c) {
+          var id = c.doc.id, d = c.doc.data() || {};
+          if (c.type === 'added') {
+            var prevName = S.examIds[id];
+            S.examIds[id] = d.name || 'Đề dùng chung';
+            var m = tsMs(d.createdAt) || 0, max = S.st.cts.sharedCustomExams || 0;
+            if (!first && m > max && !prevName) {
+              push({ key: 'sharedCustomExams:' + id, cat: 'content', icon: 'fa-file-circle-plus', title: 'Admin vừa thêm đề mới', body: d.name || '', action: { view: 'customExam' } });
+            }
+            if (m > max) { S.st.cts.sharedCustomExams = m; saveSt(); }
+          } else if (c.type === 'removed' && !first && S.examIds[id]) {
+            push({ key: 'exam-rm:' + id, cat: 'system', icon: 'fa-file-circle-xmark', title: 'Đề dùng chung đã được gỡ', body: S.examIds[id], action: { view: 'customExam' } });
+            delete S.examIds[id];
+          }
+        });
+      }, 'sharedCustomExams');
+
       var docMk = function (id, d) { return { cat: 'content', icon: 'fa-book-bookmark', title: 'Tài liệu mới', body: d.title || d.fileName || '', action: { doc: id } }; };
       watchNew('studyDocs', db.collection('studyDocs').where('visibility', '==', 'all'), docMk);
       if (S.email) watchNew('studyDocsG', db.collection('studyDocs').where('allowedEmails', 'array-contains', S.email), docMk);
+
+      listen(db.collection('studyDocs').limit(50), function (snap) {
+        var first = !S.docInit; S.docInit = true;
+        snap.docChanges().forEach(function (c) {
+          var id = c.doc.id, d = c.doc.data() || {};
+          var title = d.title || d.fileName || 'Tài liệu';
+          if (c.type === 'added' || c.type === 'modified') {
+            var allowed = d.visibility === 'all' || (S.email && Array.isArray(d.allowedEmails) && d.allowedEmails.map(function (e) { return String(e).toLowerCase(); }).indexOf(S.email) > -1);
+            if (!first && S.docIds[id] && !allowed) {
+              push({ key: 'doc-rev:' + id + ':' + (tsMs(d.updatedAt) || dayKey()), cat: 'account', level: 'high', icon: 'fa-lock', title: 'Quyền xem tài liệu đã thay đổi', body: 'Bạn không còn nằm trong danh sách xem "' + title + '".', action: { view: 'tailieu' } });
+            }
+            S.docIds[id] = title;
+          } else if (c.type === 'removed' && !first && S.docIds[id]) {
+            push({ key: 'doc-rm:' + id, cat: 'system', icon: 'fa-file-circle-xmark', title: 'Tài liệu đã bị gỡ', body: S.docIds[id], action: { view: 'tailieu' } });
+            delete S.docIds[id];
+          }
+        });
+      }, 'studyDocs-watch');
     }
     listen(db.collection('sharedQuestionBank').doc('main'), function (s) {
       if (!s.exists) return; var m = tsMs(s.data().updatedAt) || 0, prev = S.st.bank;
@@ -851,19 +965,46 @@
   }
 
   /* ==========================================================================
-     9) ADMIN: đăng / xoá thông báo
+     9) ADMIN: đăng / xoá thông báo (chung & riêng theo user)
      ======================================================================== */
   function sendAnnouncement() {
     var title = ($('#ntcT') || {}).value, body = ($('#ntcB') || {}).value, type = ($('#ntcType') || {}).value, pin = ($('#ntcPin') || {}).checked;
+    var scope = ($('#ntcScope') || {}).value || 'all';
+    var rawTarget = ($('#ntcTarget') || {}).value || '';
     title = (title || '').trim(); if (!title) return alert('Vui lòng nhập tiêu đề.');
     var u = AU().currentUser;
-    DB().collection('adminAnnouncements').add({
-      title: title.slice(0, 120), body: (body || '').trim().slice(0, 600), type: type === 'update' ? 'update' : 'announcement', pinned: !!pin,
-      createdAt: FV().serverTimestamp(), createdByUid: u.uid, createdByEmail: (u.email || '').toLowerCase()
-    }).then(function () {
-      push({ cat: 'system', icon: 'fa-check', title: 'Đã gửi thông báo tới mọi người', body: title, action: null });
+    var payload = {
+      title: title.slice(0, 120),
+      body: (body || '').trim().slice(0, 600),
+      type: type || 'announcement',
+      pinned: !!pin,
+      createdAt: FV().serverTimestamp(),
+      createdByUid: u.uid,
+      createdByEmail: (u.email || '').toLowerCase()
+    };
+
+    var req;
+    if (scope === 'targeted') {
+      var parts = rawTarget.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+      if (!parts.length) return alert('Vui lòng nhập ít nhất 1 UID hoặc Email người nhận.');
+      var targetUids = [], targetEmails = [];
+      parts.forEach(function (p) {
+        if (p.indexOf('@') > -1) targetEmails.push(p.toLowerCase());
+        else targetUids.push(p);
+      });
+      payload.targetUids = targetUids;
+      payload.targetEmails = targetEmails;
+      req = DB().collection('adminUserActions').add(payload);
+    } else {
+      req = DB().collection('adminAnnouncements').add(payload);
+    }
+
+    req.then(function () {
+      push({ cat: 'system', icon: 'fa-check', title: scope === 'targeted' ? 'Đã gửi thông báo riêng' : 'Đã gửi thông báo tới mọi người', body: title, action: null });
       S.tab = 'list'; renderPanel();
-    }).catch(function (e) { alert('Không gửi được: ' + (e.code === 'permission-denied' ? 'thiếu Firestore Rules cho adminAnnouncements (xem đầu file noti.js).' : e.message)); });
+    }).catch(function (e) {
+      alert('Không gửi được: ' + (e.code === 'permission-denied' ? 'thiếu Firestore Rules cho adminAnnouncements / adminUserActions (xem đầu file noti.js).' : e.message));
+    });
   }
   function delAnnouncement(id) {
     if (!confirm('Xoá thông báo này? Người dùng sẽ không thấy nó ở lần tải sau (bản đã nhận vẫn còn trong máy họ).')) return;
@@ -876,7 +1017,7 @@
   function start(user) {
     var db = DB(); if (!db) return;
     S.uid = user.uid; S.email = String(user.email || '').toLowerCase(); S.admin = isAdmin();
-    loadAll(); S.started = true; S.errTags = {}; S.socFirst = S.admEssay = S.admLogin = S.admRep = false; S.lastAct = Date.now();
+    loadAll(); S.started = true; S.errTags = {}; S.socFirst = S.admEssay = S.admLogin = S.admRep = S.essayInit = S.docInit = S.examInit = false; S.lastAct = Date.now();
     injectDom(); var b = $('#notiBellBtn'); if (b) b.classList.add('on');
     renderBadge(); if (S.open) renderPanel();
     if (S.st.ver !== APP_VERSION) {
@@ -896,7 +1037,7 @@
     S.started = false;
     S.unsubs.forEach(function (f) { try { f(); } catch (e) { } }); S.unsubs = [];
     S.timers.forEach(function (t) { clearInterval(t); }); S.timers = [];
-    S.uid = null; S.list = []; S.ann = []; S.fcSum = false;
+    S.uid = null; S.list = []; S.ann = []; S.fcSum = false; S.essayMap = {}; S.docIds = {}; S.examIds = {};
     var b = $('#notiBellBtn'); if (b) b.classList.remove('on');
     closePanel(); var t = $('#ntToasts'); if (t) t.innerHTML = '';
   }
