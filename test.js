@@ -9,11 +9,13 @@
         Điểm = (10 / Tổng số câu) * Số câu đúng, tự nộp khi hết giờ.
      3. Xem kết quả: Điểm, số câu đúng/sai/bỏ trống, đáp án đúng, giải thích,
         xem/tải file đáp án do Admin cung cấp.
-     4. Lịch sử làm bài (Admin): Xem từng user, bắt đầu/kết thúc/tổng giờ,
-        nhật ký thao tác chi tiết (truy cập câu, chọn, đổi đáp án + thời điểm),
-        xem lại toàn bộ bài làm.
-     5. Bảng xếp hạng trực tiếp (Realtime): Riêng cho từng đề thi.
-     6. Cảnh báo thời gian: Đồng hồ luôn hiển thị, 5 phút cuối chuyển đỏ +
+     4. Đã làm đề: Hiện thêm nút "Xem đáp án" ngay trên danh sách đề để xem lại
+        đáp án chi tiết từng câu hỏi của lần làm gần nhất.
+     5. Lịch sử làm bài (Admin): Xem từng user, bắt đầu/kết thúc/tổng giờ,
+        nhật ký thao tác chi tiết, xem lại toàn bộ bài làm, và XÓA lịch sử.
+     6. Bảng xếp hạng trực tiếp (Realtime): Riêng cho từng đề thi; nếu 1 user
+        làm nhiều lần sẽ tự động lấy lần làm bài gần nhất.
+     7. Cảnh báo thời gian: Đồng hồ luôn hiển thị, 5 phút cuối chuyển đỏ +
         nhắc nhở liên tục.
    ========================================================================== */
 (function () {
@@ -26,7 +28,9 @@
 
   const state = {
     exams: [],
+    myLatestAttempts: {},  // { [examId]: attemptObj } - lưu lần làm gần nhất của user hiện tại
     unsubExams: null,
+    unsubMyAttempts: null,
     unsubLeaderboard: null,
     activeExam: null,
     activeFileUrl: null,
@@ -42,7 +46,8 @@
     submitted: false,
     editingExamId: null,
     leaderboardExamId: null,
-    adminHistoryExamId: null
+    adminHistoryExamId: null,
+    _cachedAttempts: []
   };
 
   /* ------------------------- TIỆN ÍCH CHUNG ------------------------- */
@@ -92,6 +97,13 @@
   }
   function getDb() {
     return typeof fbDb !== 'undefined' ? fbDb : null;
+  }
+  function getUserKey(r) {
+    return r.uid || (r.email ? r.email.toLowerCase() : '') || r.id;
+  }
+  function getTimestampMs(iso) {
+    const t = new Date(iso || 0).getTime();
+    return isNaN(t) ? 0 : t;
   }
 
   /* ------------------- LƯU / TẢI FILE (CHUNKS BASE64) ------------------- */
@@ -241,7 +253,6 @@
 
   /* ------------------------- INJECT DOM ------------------------- */
   function injectDom() {
-    // 1. Mục sidebar
     const navTarget = document.querySelector('.nav-item[data-view="customExam"]') || document.querySelector('.nav-item[data-view="parts"]');
     if (navTarget && !document.querySelector('.nav-item[data-view="onlineTest"]')) {
       const btn = document.createElement('button');
@@ -254,7 +265,6 @@
       });
     }
 
-    // 2. View chính
     const mainEl = document.querySelector('main.content');
     if (mainEl && !document.getElementById('view-onlineTest')) {
       const sec = document.createElement('section');
@@ -289,7 +299,7 @@
             <div class="ot-toolbar">
               <div>
                 <h3 style="font-size:16px;font-weight:800;"><i class="fa-solid fa-trophy" style="color:var(--star);"></i> Bảng xếp hạng trực tiếp</h3>
-                <p style="font-size:12.5px;color:var(--text-muted);">Tự động cập nhật khi có bài nộp mới.</p>
+                <p style="font-size:12.5px;color:var(--text-muted);">Tự động cập nhật khi có bài nộp mới (mỗi thí sinh tính theo lần làm bài gần nhất).</p>
               </div>
               <select class="select-box" id="otLbExamSelect"></select>
             </div>
@@ -366,14 +376,14 @@
             <div class="ot-toolbar">
               <div>
                 <h3 style="font-size:16px;font-weight:800;"><i class="fa-solid fa-user-clock" style="color:var(--accent);"></i> Lịch sử làm bài & Nhật ký thao tác</h3>
-                <p style="font-size:12.5px;color:var(--text-muted);">Theo dõi chi tiết từng user, thời gian bắt đầu/kết thúc và lịch sử chọn/đổi đáp án.</p>
+                <p style="font-size:12.5px;color:var(--text-muted);">Theo dõi chi tiết từng user, thời gian bắt đầu/kết thúc, lịch sử chọn/đổi đáp án và xóa lịch sử.</p>
               </div>
               <select class="select-box" id="otHistExamSelect"></select>
             </div>
             <div class="table-wrap">
               <table class="data-table">
                 <thead>
-                  <tr><th>Thí sinh</th><th>Đề thi</th><th>Điểm</th><th>Bắt đầu</th><th>Kết thúc</th><th>Tổng giờ</th><th>Số thao tác</th><th>Chi tiết</th></tr>
+                  <tr><th>Thí sinh</th><th>Đề thi</th><th>Điểm</th><th>Bắt đầu</th><th>Kết thúc</th><th>Tổng giờ</th><th>Số thao tác</th><th>Hành động</th></tr>
                 </thead>
                 <tbody id="otHistTableBody"></tbody>
               </table>
@@ -416,7 +426,7 @@
           </div>
         </div>
 
-        <!-- MÀN HÌNH KẾT QUẢ SAU KHI NỘP -->
+        <!-- MÀN HÌNH KẾT QUẢ / XEM ĐÁP ÁN CHI TIẾT -->
         <div id="otResultArea" style="display:none;">
           <div class="card result-card" style="max-width:760px;">
             <div class="result-score-ring">
@@ -428,6 +438,7 @@
               <div class="ring-val"><b id="otResScore">0.00</b><span>/ 10 ĐIỂM</span></div>
             </div>
             <div id="otResTitle" style="font-size:17px;font-weight:800;margin-bottom:8px;"></div>
+            <div id="otResSubMeta" style="font-size:12.5px;color:var(--text-muted);margin-bottom:10px;"></div>
             <div class="result-stats" style="grid-template-columns:repeat(4,1fr);">
               <div><b id="otResCorrect" style="color:var(--success-dark);">0</b><span>Câu đúng</span></div>
               <div><b id="otResWrong" style="color:var(--danger-dark);">0</b><span>Câu sai</span></div>
@@ -487,7 +498,7 @@
     }
   }
 
-  /* ------------------------- SYNC ĐỀ THI ------------------------- */
+  /* ------------------------- SYNC ĐỀ THI & BÀI ĐÃ LÀM ------------------------- */
   function startExamsListener() {
     const db = getDb();
     if (!db || state.unsubExams) return;
@@ -501,8 +512,36 @@
     });
   }
 
+  function startMyAttemptsListener() {
+    const db = getDb();
+    const u = currentUser();
+    if (!db || !u || !u.uid) return;
+    if (state.unsubMyAttempts) {
+      try { state.unsubMyAttempts(); } catch (e) {}
+      state.unsubMyAttempts = null;
+    }
+    state.unsubMyAttempts = db.collection(COL_ATTEMPTS)
+      .where('uid', '==', u.uid)
+      .onSnapshot(snap => {
+        const latestMap = {};
+        snap.docs.forEach(d => {
+          const item = { id: d.id, ...d.data() };
+          const exId = item.examId;
+          if (!exId) return;
+          if (!latestMap[exId] || getTimestampMs(item.endedAt) >= getTimestampMs(latestMap[exId].endedAt)) {
+            latestMap[exId] = item;
+          }
+        });
+        state.myLatestAttempts = latestMap;
+        renderExamList();
+      }, err => {
+        console.error('[onlineTest] Lỗi tải lịch sử cá nhân:', err);
+      });
+  }
+
   function stopListeners() {
     if (state.unsubExams) { try { state.unsubExams(); } catch (e) {} state.unsubExams = null; }
+    if (state.unsubMyAttempts) { try { state.unsubMyAttempts(); } catch (e) {} state.unsubMyAttempts = null; }
     if (state.unsubLeaderboard) { try { state.unsubLeaderboard(); } catch (e) {} state.unsubLeaderboard = null; }
     stopTimer();
   }
@@ -538,6 +577,7 @@
     empty.style.display = state.exams.length ? 'none' : 'block';
     grid.innerHTML = state.exams.map(e => {
       const hasAns = (Array.isArray(e.questions) && e.questions.some(q => q.answer)) || (e.answerKey && Object.keys(e.answerKey).length > 0) || !!e.answerFileMeta;
+      const myAttempt = state.myLatestAttempts[e.id] || null;
       return `
         <div class="card ot-exam-card">
           <div class="ot-exam-title">${esc(e.title)}</div>
@@ -545,10 +585,12 @@
             <span class="ot-badge blue"><i class="fa-solid fa-list-ol"></i> ${e.totalQuestions || 0} câu</span>
             <span class="ot-badge amber"><i class="fa-solid fa-clock"></i> ${e.durationMin || 0} phút</span>
             ${hasAns ? '<span class="ot-badge green"><i class="fa-solid fa-check-double"></i> Có đáp án</span>' : ''}
+            ${myAttempt ? `<span class="ot-badge green"><i class="fa-solid fa-circle-check"></i> Đã làm: ${Number(myAttempt.score || 0).toFixed(2)}đ</span>` : ''}
           </div>
           ${e.description ? `<p style="font-size:12.5px;color:var(--text-muted);line-height:1.45;">${esc(e.description)}</p>` : ''}
           <div class="ot-actions">
-            <button class="btn btn-primary btn-sm" onclick="OnlineTest.startExam('${esc(e.id)}')"><i class="fa-solid fa-play"></i> Làm bài</button>
+            <button class="btn btn-primary btn-sm" onclick="OnlineTest.startExam('${esc(e.id)}')"><i class="fa-solid fa-play"></i> ${myAttempt ? 'Làm lại' : 'Làm bài'}</button>
+            ${myAttempt ? `<button class="btn btn-success btn-sm" onclick="OnlineTest.viewMyAnswerDetail('${esc(e.id)}')"><i class="fa-solid fa-eye"></i> Xem đáp án</button>` : ''}
             <button class="btn btn-outline btn-sm" onclick="OnlineTest.openLeaderboard('${esc(e.id)}')"><i class="fa-solid fa-trophy"></i> Xếp hạng</button>
           </div>
         </div>
@@ -590,7 +632,7 @@
     const data = JSON.parse(text);
     if (Array.isArray(data)) return data;
     if (data && Array.isArray(data.questions)) return data.questions;
-    if (data && typeof data === 'object') return data; // map { "1": { answer, explanation } }
+    if (data && typeof data === 'object') return data;
     throw new Error('Định dạng JSON không hợp lệ');
   }
 
@@ -639,7 +681,6 @@
       let examFileMeta = existing.examFileMeta || null;
       let answerFileMeta = existing.answerFileMeta || null;
 
-      // Xử lý file đề thi
       if (examFile) {
         if (examFile.name.toLowerCase().endsWith('.json')) {
           const parsed = await parseJsonFile(examFile);
@@ -663,7 +704,6 @@
         }
       }
 
-      // Xử lý file đáp án riêng
       if (ansFile) {
         const lower = ansFile.name.toLowerCase();
         if (lower.endsWith('.json')) {
@@ -802,7 +842,6 @@
 
     logAction('start', null, null, null);
 
-    // Chuyển giao diện sang màn làm bài
     document.getElementById('otMainTabs').style.display = 'none';
     ['list', 'leaderboard', 'admin', 'history'].forEach(t => {
       document.getElementById(`otTab-${t}`).style.display = 'none';
@@ -813,7 +852,6 @@
     document.getElementById('otWarnBanner').classList.remove('show');
     document.getElementById('otRunTitle').textContent = exam.title;
 
-    // Tải file đề PDF/Word nếu có
     const fileWrap = document.getElementById('otRunFileWrap');
     const frame = document.getElementById('otRunFileFrame');
     const dlLink = document.getElementById('otRunFileDownload');
@@ -875,7 +913,6 @@
         `;
       }).join('');
     } else {
-      // Dạng phiếu trả lời cho đề PDF/Word
       const letters = ['A', 'B', 'C', 'D'];
       qWrap.innerHTML = Array.from({ length: total }, (_, i) => {
         const n = i + 1;
@@ -896,7 +933,6 @@
       }).join('');
     }
 
-    // Gắn sự kiện click chip nhảy tới câu & ghi log truy cập
     chipsWrap.querySelectorAll('.ot-nav-chip').forEach(btn => {
       btn.addEventListener('click', () => {
         const qNum = Number(btn.dataset.q);
@@ -906,7 +942,6 @@
       });
     });
 
-    // Gắn sự kiện chọn/đổi đáp án & ghi log
     qWrap.querySelectorAll('.ot-opt').forEach(optEl => {
       optEl.addEventListener('click', () => {
         if (state.submitted) return;
@@ -959,7 +994,7 @@
     const banner = document.getElementById('otWarnBanner');
     const bannerText = document.getElementById('otWarnBannerText');
 
-    if (state.timeLeftSec <= 300) { // 5 phút cuối
+    if (state.timeLeftSec <= 300) {
       bar.classList.add('ot-warn-red');
       banner.classList.add('show');
       if (!state.warned5Min) {
@@ -1006,39 +1041,86 @@
     const score = calcScore(correct, total);
     const u = currentUser();
 
-    // Lưu lịch sử & nhật ký lên Firestore (phục vụ BXH trực tiếp + Lịch sử Admin)
+    const attemptObj = {
+      examId: exam.id,
+      examTitle: exam.title,
+      uid: u?.uid || '',
+      email: (u?.email || '').toLowerCase(),
+      displayName: u?.displayName || u?.email || 'Người dùng',
+      startedAt: state.startedAt,
+      endedAt,
+      durationSec,
+      totalQuestions: total,
+      correct,
+      wrong,
+      blank,
+      score,
+      autoSubmitted: !!autoSubmitted,
+      answers: { ...state.answers },
+      actionLogs: state.actionLogs.slice(-500)
+    };
+
     try {
-      await getDb().collection(COL_ATTEMPTS).add({
-        examId: exam.id,
-        examTitle: exam.title,
-        uid: u?.uid || '',
-        email: (u?.email || '').toLowerCase(),
-        displayName: u?.displayName || u?.email || 'Người dùng',
-        startedAt: state.startedAt,
-        endedAt,
-        durationSec,
-        totalQuestions: total,
-        correct,
-        wrong,
-        blank,
-        score,
-        autoSubmitted: !!autoSubmitted,
-        answers: state.answers,
-        actionLogs: state.actionLogs.slice(-500) // giữ an toàn dung lượng doc
-      });
+      await getDb().collection(COL_ATTEMPTS).add(attemptObj);
+      state.myLatestAttempts[exam.id] = attemptObj;
+      renderExamList();
     } catch (err) {
       console.error('[onlineTest] Lỗi lưu bài nộp:', err);
       toast('warn', 'Lưu bài làm chưa thành công', err.message);
     }
 
-    await showResultScreen(exam, { score, correct, wrong, blank, durationSec, total, answerKey, explanations });
+    await showResultScreen(exam, {
+      score,
+      correct,
+      wrong,
+      blank,
+      durationSec,
+      total,
+      answerKey,
+      explanations,
+      userAnswers: state.answers,
+      endedAt,
+      isReviewMode: false
+    });
+  }
+
+  /* ------------------------- XEM ĐÁP ÁN CHI TIẾT KHI ĐÃ LÀM ------------------------- */
+  async function viewMyAnswerDetail(examId) {
+    const exam = state.exams.find(e => e.id === examId);
+    const attempt = state.myLatestAttempts[examId];
+    if (!exam || !attempt) {
+      toast('warn', 'Không tìm thấy bài làm', 'Bạn chưa làm đề kiểm tra này.');
+      return;
+    }
+    cleanupUrls();
+    state.activeExam = exam;
+    await showResultScreen(exam, {
+      score: Number(attempt.score || 0),
+      correct: attempt.correct || 0,
+      wrong: attempt.wrong || 0,
+      blank: attempt.blank || 0,
+      durationSec: attempt.durationSec || 0,
+      total: exam.questions?.length || exam.totalQuestions || attempt.totalQuestions || 0,
+      answerKey: exam.answerKey || {},
+      explanations: exam.explanations || {},
+      userAnswers: attempt.answers || {},
+      endedAt: attempt.endedAt,
+      isReviewMode: true
+    });
   }
 
   async function showResultScreen(exam, res) {
+    document.getElementById('otMainTabs').style.display = 'none';
+    ['list', 'leaderboard', 'admin', 'history'].forEach(t => {
+      document.getElementById(`otTab-${t}`).style.display = 'none';
+    });
     document.getElementById('otRunnerArea').style.display = 'none';
     document.getElementById('otResultArea').style.display = 'block';
     document.getElementById('otResScore').textContent = res.score.toFixed(2);
     document.getElementById('otResTitle').textContent = exam.title;
+    document.getElementById('otResSubMeta').textContent = res.endedAt
+      ? `Lần làm gần nhất: ${fmtDateTime(res.endedAt)}`
+      : '';
     document.getElementById('otResCorrect').textContent = res.correct;
     document.getElementById('otResWrong').textContent = res.wrong;
     document.getElementById('otResBlank').textContent = res.blank;
@@ -1047,9 +1129,11 @@
     const ring = document.getElementById('otResRing');
     const c = 2 * Math.PI * 74;
     ring.style.strokeDasharray = c;
-    setTimeout(() => { ring.style.transition = 'stroke-dashoffset 0.9s ease'; ring.style.strokeDashoffset = c - (res.score / 10) * c; }, 80);
+    setTimeout(() => {
+      ring.style.transition = 'stroke-dashoffset 0.9s ease';
+      ring.style.strokeDashoffset = c - (res.score / 10) * c;
+    }, 80);
 
-    // File đáp án do Admin cung cấp (nếu có)
     const ansFileBox = document.getElementById('otResAnswerFileBox');
     const ansFileLink = document.getElementById('otResAnswerFileLink');
     ansFileBox.style.display = 'none';
@@ -1065,16 +1149,37 @@
       } catch (e) { console.error(e); }
     }
 
-    // Hiển thị chi tiết đáp án đúng & giải thích
+    const userAnsMap = res.userAnswers || {};
     const wrap = document.getElementById('otResDetailWrap');
     let html = '';
     for (let i = 1; i <= res.total; i++) {
       const k = String(i);
       const q = exam.questions?.[i - 1];
-      const userAns = state.answers[k] || null;
+      const userAns = userAnsMap[k] ? String(userAnsMap[k]).toUpperCase() : null;
       const rightAns = (q?.answer || res.answerKey[k] || '').toUpperCase();
       const explain = q?.explanation || res.explanations[k] || '';
       const isOk = userAns && rightAns && userAns === rightAns;
+
+      let optionsHtml = '';
+      if (q && q.options) {
+        const optKeys = Object.keys(q.options);
+        optionsHtml = `
+          <div class="ot-opts" style="margin-bottom:10px;">
+            ${optKeys.map(ok => {
+              const upOk = String(ok).toUpperCase();
+              let cls = '';
+              if (rightAns && upOk === rightAns) cls = 'correct';
+              else if (userAns && upOk === userAns && upOk !== rightAns) cls = 'wrong';
+              return `
+                <div class="ot-opt ${cls}" style="cursor:default;">
+                  <div class="ot-opt-key">${esc(ok)}</div>
+                  <div>${esc(q.options[ok])}</div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `;
+      }
 
       html += `
         <div class="ot-q-card">
@@ -1085,6 +1190,7 @@
             </span>
           </div>
           ${q?.question ? `<div class="ot-q-text">${esc(q.question)}</div>` : ''}
+          ${optionsHtml}
           <div style="font-size:13.5px;display:flex;gap:16px;flex-wrap:wrap;">
             <span>Bạn chọn: <b>${esc(userAns || '—')}</b></span>
             <span>Đáp án đúng: <b style="color:var(--success-dark);">${esc(rightAns || 'Chưa có')}</b></span>
@@ -1094,10 +1200,12 @@
       `;
     }
     wrap.innerHTML = html;
-    toast('success', 'Đã nộp bài', `Điểm của bạn: ${res.score.toFixed(2)} / 10`);
+    if (!res.isReviewMode) {
+      toast('success', 'Đã nộp bài', `Điểm của bạn: ${res.score.toFixed(2)} / 10`);
+    }
   }
 
-  /* ------------------------- BẢNG XẾP HẠNG TRỰC TIẾP ------------------------- */
+  /* ------------------------- BẢNG XẾP HẠNG TRỰC TIẾP (LẤY LẦN GẦN NHẤT) ------------------------- */
   function openLeaderboard(examId) {
     switchTab('leaderboard');
     const sel = document.getElementById('otLbExamSelect');
@@ -1116,7 +1224,17 @@
     state.unsubLeaderboard = getDb().collection(COL_ATTEMPTS)
       .where('examId', '==', examId)
       .onSnapshot(snap => {
-        const rows = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        // Nếu 1 user làm nhiều lần -> chỉ giữ lại lần làm bài gần nhất (endedAt lớn nhất)
+        const latestByUser = {};
+        snap.docs.forEach(d => {
+          const item = { id: d.id, ...d.data() };
+          const key = getUserKey(item);
+          if (!latestByUser[key] || getTimestampMs(item.endedAt) >= getTimestampMs(latestByUser[key].endedAt)) {
+            latestByUser[key] = item;
+          }
+        });
+
+        const rows = Object.values(latestByUser);
         // Xếp hạng: điểm cao hơn xếp trước, nếu bằng điểm thì thời gian nhanh hơn xếp trước
         rows.sort((a, b) => (b.score - a.score) || ((a.durationSec || 0) - (b.durationSec || 0)));
         if (!rows.length) {
@@ -1151,7 +1269,7 @@
       if (examId && examId !== '__all__') q = q.where('examId', '==', examId);
       const snap = await q.get();
       const rows = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-      rows.sort((a, b) => new Date(b.endedAt || 0) - new Date(a.endedAt || 0));
+      rows.sort((a, b) => getTimestampMs(b.endedAt) - getTimestampMs(a.endedAt));
       state._cachedAttempts = rows;
       if (!rows.length) {
         tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:24px;">Chưa có lịch sử làm bài</td></tr>`;
@@ -1166,12 +1284,37 @@
           <td>${fmtDateTime(r.endedAt)}</td>
           <td>${fmtClock(r.durationSec)}</td>
           <td>${(r.actionLogs || []).length}</td>
-          <td><button class="btn btn-outline btn-sm" onclick="OnlineTest.viewAttemptDetail('${esc(r.id)}')"><i class="fa-solid fa-magnifying-glass"></i> Xem</button></td>
+          <td>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn btn-outline btn-sm" onclick="OnlineTest.viewAttemptDetail('${esc(r.id)}')"><i class="fa-solid fa-magnifying-glass"></i> Xem</button>
+              <button class="btn btn-danger btn-sm" onclick="OnlineTest.deleteAttempt('${esc(r.id)}')"><i class="fa-solid fa-trash"></i> Xóa</button>
+            </div>
+          </td>
         </tr>
       `).join('');
     } catch (err) {
       tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--danger);padding:24px;">Lỗi: ${esc(err.message)}</td></tr>`;
     }
+  }
+
+  function deleteAttempt(attemptId) {
+    if (!isAdmin()) {
+      toast('error', 'Không có quyền', 'Chỉ Admin mới được xóa lịch sử làm bài.');
+      return;
+    }
+    const r = (state._cachedAttempts || []).find(x => x.id === attemptId);
+    const label = r ? `${r.displayName || r.email} - ${r.examTitle}` : 'bản ghi này';
+    confirmBox('Xóa lịch sử làm bài?', `Bạn có chắc muốn xóa lịch sử "${label}"?`, async () => {
+      try {
+        await getDb().collection(COL_ATTEMPTS).doc(attemptId).delete();
+        toast('success', 'Đã xóa', `Đã xóa lịch sử làm bài của ${r?.displayName || r?.email || 'user'}`);
+        const sel = document.getElementById('otHistExamSelect');
+        loadAdminHistory(sel ? sel.value : '__all__');
+      } catch (err) {
+        console.error('[onlineTest] Lỗi xóa lịch sử:', err);
+        toast('error', 'Xóa thất bại', err.message);
+      }
+    });
   }
 
   function viewAttemptDetail(attemptId) {
@@ -1282,6 +1425,7 @@
         const res = await _origInit(user, adminFlag);
         applyRoleUI();
         startExamsListener();
+        startMyAttemptsListener();
         return res;
       };
     }
@@ -1312,7 +1456,9 @@
     editExam,
     deleteExam,
     openLeaderboard,
-    viewAttemptDetail
+    viewAttemptDetail,
+    deleteAttempt,
+    viewMyAnswerDetail
   };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
