@@ -420,7 +420,12 @@ input:checked + .slider-toggle::before{transform:translateX(21px);}
 .modal-actions{display:flex; gap:10px; justify-content:center;}
 
 /* reading timer popup */
-.reading-popup .modal-box{max-width:340px;}
+.reading-popup .modal-box{max-width:640px; width:100%; max-height:92vh; overflow-y:auto;}
+.reading-question{text-align:left; font-size:15.5px; font-weight:700; line-height:1.55; margin:14px 0 12px; white-space:pre-wrap; word-break:break-word;}
+.reading-options{display:flex; flex-direction:column; gap:8px; text-align:left; margin-bottom:12px;}
+.reading-options .option-item{padding:10px 12px;}
+.explain-box{text-align:left; margin:12px 0 16px; padding:13px 15px; border-radius:14px; background:rgba(20,120,212,.08); border:1.5px solid rgba(20,120,212,.25); color:var(--text-main); font-size:13.5px; line-height:1.65; white-space:pre-wrap; word-break:break-word;}
+.explain-box b{display:block; margin-bottom:4px; color:var(--accent);}
 .reading-countdown{
   width:100px; height:100px; border-radius:50%; margin:10px auto 18px; display:flex; align-items:center; justify-content:center;
   background:conic-gradient(var(--accent) var(--pct,0%), rgba(20,120,212,.12) 0);
@@ -896,7 +901,7 @@ input:checked + .slider-toggle::before{transform:translateX(21px);}
           <!-- Tạo đề từ JSON -->
           <div class="card" style="padding:24px;">
             <h3 class="ce-card-title"><i class="fa-solid fa-file-code"></i> Tạo đề từ file JSON</h3>
-            <p class="ce-card-desc">Nhập file questions.json (định dạng chuẩn: id/question/options/answer). Đề sẽ được lưu riêng trong mục "Đề tự tạo", không ảnh hưởng tới 300 câu hỏi gốc.</p>
+            <p class="ce-card-desc">Nhập file questions.json (định dạng chuẩn: id/question/options/answer, thêm explanation để hiện giải thích). Đề sẽ được lưu riêng trong mục "Đề tự tạo", không ảnh hưởng tới 300 câu hỏi gốc.</p>
             <div class="input-group">
               <label>Tên đề</label>
               <input type="text" id="jsonExamNameInput" class="text-input" placeholder="VD: Đề luyện thi số 1">
@@ -1053,7 +1058,7 @@ input:checked + .slider-toggle::before{transform:translateX(21px);}
           <div class="card settings-card">
             <h4><i class="fa-solid fa-clock"></i> Thời gian</h4>
             <div class="toggle-row"><span>Thời gian mỗi câu (giây)</span><b>90</b></div>
-            <div class="toggle-row"><span>Thời gian đọc giải thích (giây)</span><b>35</b></div>
+            <div class="toggle-row"><span>Thời gian đọc giải thích (giây)</span><b>30</b></div>
           </div>
           <div class="card settings-card">
             <h4><i class="fa-solid fa-triangle-exclamation" style="color:var(--danger);"></i> Dữ liệu</h4>
@@ -1083,9 +1088,12 @@ input:checked + .slider-toggle::before{transform:translateX(21px);}
 
 <div class="modal-overlay reading-popup" id="readingModal">
   <div class="modal-box">
-    <div class="reading-countdown" id="readingCountdownRing"><span id="readingCountdownVal">35</span></div>
+    <div class="reading-countdown" id="readingCountdownRing"><span id="readingCountdownVal">30</span></div>
     <h3 id="readingTitle">✅ Chính xác!</h3>
     <p id="readingMsg"></p>
+    <div class="reading-question" id="readingQuestion"></div>
+    <div class="reading-options" id="readingOptions"></div>
+    <div class="explain-box" id="readingExplain"></div>
     <div class="modal-actions">
       <button class="btn btn-primary" id="readingContinueBtn"><i class="fa-solid fa-forward"></i> Tiếp tục ngay</button>
     </div>
@@ -2244,6 +2252,8 @@ resumePart(partIndex){
   },
 
   renderCurrentQuestion(){
+    this.closeReading();
+    TimerManager.stopQuestionTimer();
     const q = this.currentQuestion();
     if(!q){ this.finishQuiz(); return; }
     const answered = this.state.mode === 'review' ? this.state.reviewAnswered[q.id] : this.state.answers[q.id];
@@ -2312,11 +2322,8 @@ resumePart(partIndex){
 
   handleTimeout(q){
     this.recordAnswer(q, null, false, 90);
-    this.lockOptions(q, null, false);
-    document.getElementById('timeoutModal').classList.add('show');
-    document.getElementById('timeoutOkBtn').onclick = ()=>{
-      document.getElementById('timeoutModal').classList.remove('show');
-    };
+    this.lockOptions(q, null, true);
+    this.showFeedback(q, null, false);
   },
 
   selectAnswer(q, key){
@@ -2372,32 +2379,50 @@ resumePart(partIndex){
     } else {
       box.innerHTML = `<b>❌ Sai</b><br>Bạn chọn: <b>${selectedKey}. ${Utils.escapeHtml(q.options[selectedKey])}</b><br>Đáp án đúng: <b>${q.answer}. ${Utils.escapeHtml(q.options[q.answer])}</b>`;
     }
+    box.innerHTML += this.explanationHtml(q);
+  },
+
+  explanationHtml(q){
+    const text = String(q.explanation || '').trim();
+    return `<div class="explain-box"><b>💡 Giải thích</b>${text ? Utils.escapeHtml(text) : 'Câu hỏi này chưa có giải thích.'}</div>`;
+  },
+
+  closeReading(){
+    TimerManager.stopReadingTimer();
+    document.getElementById('readingModal').classList.remove('show');
   },
 
   showFeedback(q, selectedKey, correct){
     this.renderStaticFeedback(q, selectedKey);
-    // popup đọc + đếm ngược 35s
+    // popup: câu hỏi + đáp án + giải thích, đếm ngược 30s (đúng, sai, hết giờ đều như nhau)
     const modal = document.getElementById('readingModal');
-    document.getElementById('readingTitle').textContent = correct ? '✅ Chính xác!' : '❌ Sai rồi!';
-    document.getElementById('readingMsg').innerHTML = correct
-      ? `Đáp án đúng là <b>${q.answer}</b>.`
-      : `Bạn chọn <b>${selectedKey}</b>, đáp án đúng là <b>${q.answer}</b>.`;
+    const timedOut = selectedKey === null;
+    document.getElementById('readingTitle').textContent = timedOut ? '⏰ Hết thời gian!' : correct ? '✅ Chính xác!' : '❌ Sai rồi!';
+    document.getElementById('readingMsg').innerHTML = timedOut
+      ? `Câu này được tính là sai. Đáp án đúng là <b>${q.answer}</b>.`
+      : correct
+        ? `Đáp án đúng là <b>${q.answer}</b>.`
+        : `Bạn chọn <b>${selectedKey}</b>, đáp án đúng là <b>${q.answer}</b>.`;
+    document.getElementById('readingQuestion').textContent = q.question;
+    document.getElementById('readingOptions').innerHTML = q.optKeys.map(k=>{
+      const cls = k === q.answer ? ' correct-answer' : k === selectedKey ? ' wrong-answer' : '';
+      return `<div class="option-item locked${cls}"><div class="opt-radio">${k}</div><div class="opt-text">${Utils.escapeHtml(q.options[k])}</div></div>`;
+    }).join('');
+    document.getElementById('readingExplain').outerHTML = this.explanationHtml(q).replace('class="explain-box"', 'class="explain-box" id="readingExplain"');
     modal.classList.add('show');
+    modal.querySelector('.modal-box').scrollTop = 0;
     const ring = document.getElementById('readingCountdownRing');
     const valEl = document.getElementById('readingCountdownVal');
-    const proceed = ()=>{
-      modal.classList.remove('show');
-      TimerManager.stopReadingTimer();
-      this.goNextAfterAnswer();
-    };
+    const proceed = ()=>this.goNextAfterAnswer();
     document.getElementById('readingContinueBtn').onclick = proceed;
-    TimerManager.startReadingTimer(35, (left, total)=>{
+    TimerManager.startReadingTimer(30, (left, total)=>{
       valEl.textContent = left;
       ring.style.setProperty('--pct', `${((total-left)/total)*100}%`);
     }, proceed);
   },
 
   goNextAfterAnswer(){
+    this.closeReading();
     if(this.isLastQuestion()){
       this.completeCurrentPass();
     } else {
@@ -2536,7 +2561,7 @@ document.getElementById('nextQBtn')?.addEventListener('click', ()=>{
 });
 document.getElementById('quitQuizBtn')?.addEventListener('click', ()=>{
   UIManager.confirm('Thoát làm bài?','Tiến trình hiện tại sẽ được lưu lại, bạn có thể tiếp tục sau.', ()=>{
-    TimerManager.stopQuestionTimer(); TimerManager.stopReadingTimer();
+    TimerManager.stopQuestionTimer(); QuizManager.closeReading();
     UIManager.navigate('parts');
   });
 });
@@ -3741,7 +3766,7 @@ document.addEventListener('keydown', e => {
           <!-- Tạo đề cộng đồng từ JSON -->
           <div class="card" style="padding:24px;">
             <h3 class="ce-card-title"><i class="fa-solid fa-file-code"></i> Tải đề JSON lên cho mọi người</h3>
-            <p class="ce-card-desc">Nhập file questions.json (định dạng chuẩn: id/question/options/answer). Đề sẽ hiện cho TẤT CẢ người dùng, có gắn tên bạn là người tải lên. Không ảnh hưởng 300 câu hỏi gốc.</p>
+            <p class="ce-card-desc">Nhập file questions.json (định dạng chuẩn: id/question/options/answer, thêm explanation để hiện giải thích). Đề sẽ hiện cho TẤT CẢ người dùng, có gắn tên bạn là người tải lên. Không ảnh hưởng 300 câu hỏi gốc.</p>
             <div class="input-group">
               <label>Tên đề</label>
               <input type="text" id="communityJsonNameInput" class="text-input" placeholder="VD: Đề luyện thi cộng đồng số 1">
